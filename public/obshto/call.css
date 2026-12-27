@@ -1,6 +1,6 @@
 /* Общото за екраните: шрифт, цветове, бутони и полета. Пренесено от booking.buladmin.eu, за да изглеждат еднакво. */
-@font-face { font-family: Onest; src: url(/brand/fonts/onest-cyrillic-wght.woff2) format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
-@font-face { font-family: Onest; src: url(/brand/fonts/onest-latin-wght.woff2) format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122; }
+@font-face { font-family: Onest; src: url(../brand/fonts/onest-cyrillic-wght.woff2) format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116; }
+@font-face { font-family: Onest; src: url(../brand/fonts/onest-latin-wght.woff2) format('woff2'); font-weight: 100 900; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122; }
 :root { --zle: #A32A20; --zle-fon: #FAE6E3; --ok: #1F6B45; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -135,7 +135,8 @@ body.admin { flex-direction: row; }
 .hod li:first-child { border-top: 0; }
 .hod li.belezhka { background: #F8EDD3; padding: 8px 10px; border-radius: 6px; border: 0; margin: 4px 0; }
 .hod small { display: block; color: var(--ink-2); font-size: 13px; }
-#f-otgovor textarea, #f-novo textarea { min-height: 220px; }
+#f-otgovor textarea, #f-novo textarea, #f-shablon textarea { min-height: 220px; }
+#f-potvarzhdenie textarea { min-height: 260px; }
 .vnimanie { background: #F8EDD3; }
 .tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; align-items: start; }
 @media (max-width: 1080px) { .zayavka { grid-template-columns: minmax(0, 1fr); } }
@@ -145,3 +146,34 @@ body.admin { flex-direction: row; }
   .spisak .kray { grid-row: 3; grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: center; gap: 4px 12px; }
   .admin h1 { font-size: 26px; }
 }
+/* Готови отговори, срокове, отчет и настройки */
+.znak.prosrochena { color: var(--zle); background: var(--zle-fon); }
+.znak.etiket { background: #fff; border: 1px solid var(--line); font-weight: 400; }
+.znatsi { display: flex; flex-wrap: wrap; gap: 6px; }
+.spisak .kray .znatsi { justify-content: flex-end; }
+.napred { white-space: pre-line; overflow-wrap: anywhere; }
+.red > div { min-width: 0; }
+.red > .butoni { flex: none; }
+.shirok { grid-column: 1 / -1; }
+.den { display: grid; grid-template-columns: 150px 130px 130px; gap: 8px 14px; align-items: center; }
+.den label { font-weight: 400; }
+.chisla { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; margin: 0; }
+.chisla > div { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.chisla dt { font-size: 15px; color: var(--ink-2); }
+.chisla dd { margin: 0; font-size: 28px; font-weight: 650; line-height: 1.25; }
+.tablitsa { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 10px 12px 10px 0; border-top: 1px solid var(--line); vertical-align: top; }
+thead th { border-top: 0; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+tbody th { font-weight: 600; }
+td.ch, th.ch { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.gost > header { background: var(--navy); border-bottom: 3px solid var(--gold); padding: 18px 20px; }
+.gost > header img { display: block; }
+.otsenki { display: flex; gap: 8px; }
+.otsenki label { flex: 1; justify-items: center; text-align: center; cursor: pointer; }
+.otsenki input { position: absolute; opacity: 0; width: 1px; min-height: 1px; height: 1px; }
+.otsenki span { display: grid; place-items: center; width: 100%; height: 52px; font-size: 20px; border: 1px solid var(--navy); border-radius: 8px; background: #fff; }
+.otsenki input:checked + span { background: var(--navy); color: #fff; }
+.otsenki input:focus-visible + span { outline: 3px solid var(--gold); outline-offset: 2px; }
+@media (max-width: 480px) { .den { grid-template-columns: 1fr 1fr; } .den > :first-child { grid-column: 1 / -1; } }

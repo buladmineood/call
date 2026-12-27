@@ -11,8 +11,8 @@ export function pokazhi({ vid, tekst, vatreshni = {} }) {
   return `<!DOCTYPE html><html lang="bg"><head><meta charset="utf-8"><base target="_blank"><style>${STIL}</style></head><body>${tyalo}</body></html>`;
 }
 /** Без разрешение картинките от интернет не се теглят: с тях подателят разбира кога и откъде е отворено писмото. */
-export const zaglavki = (osnova, kartinki) => ({
+export const zaglavki = (osnova, kartinki, vanshen) => ({
   'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex',
   // allow-same-origin е само за да измери страницата височината; скриптове няма и без него, и с него.
-  'Content-Security-Policy': `sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src ${osnova}/api/prilozhenie/ ${osnova}/brand/ data:${kartinki ? ' https:' : ''}; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
+  'Content-Security-Policy': `sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src ${osnova}/api/prilozhenie/ ${osnova}/brand/${vanshen ? ` ${vanshen}/otsenka/brand/` : ''} data:${kartinki ? ' https:' : ''}; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`,
 });

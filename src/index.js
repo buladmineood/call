@@ -22,10 +22,30 @@ export class LichniDanni extends WorkerEntrypoint {
   obrabotvane(chovek) { return dannite(this.ctx.exports).obrabotvane(chovek); }
 }
 
+/** За клиентите, на публичния сайт: страницата за оценка и логото в писмата. call.buladmin.eu е само за екипа и там това не се отваря. */
+const OTSENKA = '/otsenka/';
+async function otsenka(req, env, ctx, url) {
+  const kakvo = url.origin === env.VANSHEN && url.pathname.startsWith(OTSENKA) ? url.pathname.slice(OTSENKA.length) : null;
+  if (req.method === 'POST' && kakvo === 'zapis') {
+    const origin = req.headers.get('Origin');
+    if ((origin && origin !== url.origin) || !req.headers.get('Content-Type')?.startsWith('application/json')) return otkaz(403, 'Заявката не идва от сайта на БУЛАДМИН.');
+    const tekst = await req.text();
+    if (tekst.length > 10_000) return otkaz(413, 'Коментарът е твърде дълъг.');
+    let t; try { t = JSON.parse(tekst); } catch { t = null; }
+    return t && typeof t === 'object' ? kato(await dannite(ctx.exports).otseni(t)) : otkaz(400, 'Заявката не може да се прочете.');
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') return otkaz(405, 'Непозволен метод.');
+  const fayl = kakvo === '' || kakvo === 'otsenka.js' ? url.pathname : /^(obshto\/(call\.css|api\.js|html\.js)|brand\/[\w./-]+)$/.test(kakvo) ? `/${kakvo}` : '/nyama-takava';
+  const r = await env.STRANITSI.fetch(new Request(url.origin + fayl, { method: req.method, headers: req.headers })), s = new Response(r.body, r);
+  if (url.origin !== env.OSNOVA) s.headers.delete('Strict-Transport-Security'); // правилото за сайта се решава в него
+  return s;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url), put = url.pathname, pishe = req.method === 'POST';
     if (!env.PRIMER && url.protocol === 'http:') { url.protocol = 'https:'; return new Response(null, { status: 301, headers: { Location: url.href } }); }
+    if (put.startsWith(OTSENKA) || url.origin !== env.OSNOVA) return otsenka(req, env, ctx, url);
     if (!put.startsWith('/api/')) return env.STRANITSI.fetch(req);
     if (!pishe && req.method !== 'GET') return otkaz(405, 'Непозволен метод.');
     if (!env.PRIMER && !env.OTVOREN) return otkaz(503, 'Системата още не е отворена.');
@@ -92,10 +112,10 @@ export default {
       case 'GET pismo': {
         const r = await danni.pismo(n, q.has('tsyaloto'));
         if (r.greshka) return new Response(`<!DOCTYPE html><meta charset="utf-8"><p style="font:16px sans-serif">${r.greshka}</p>`, { status: r.status, headers: zaglavki(url.origin, false) });
-        return new Response(r.html, { headers: zaglavki(url.origin, q.has('kartinki')) });
+        return new Response(r.html, { headers: zaglavki(url.origin, q.has('kartinki'), env.VANSHEN) });
       }
-      case 'GET pregled': return new Response(await danni.pregled(az, n), { headers: zaglavki(url.origin, false) });
-      case 'GET spisak': return kato(await danni.spisak(az, { pogled: q.get('pogled'), tarsi: q.get('q'), predi: q.get('predi'), sluzhitel: q.get('sluzhitel') }));
+      case 'GET pregled': return new Response(await danni.pregled(az, n, q.has('chas')), { headers: zaglavki(url.origin, false, env.VANSHEN) });
+      case 'GET spisak': return kato(await danni.spisak(az, { pogled: q.get('pogled'), tarsi: q.get('q'), predi: q.get('predi'), sluzhitel: q.get('sluzhitel'), etiket: q.get('etiket') }));
       case 'GET zayavka': return kato(await danni.zayavka(az, n));
       case 'GET faylove': return kato(await danni.faylovete(n));
       case 'GET novo': return kato(await danni.novata(az));
@@ -109,12 +129,20 @@ export default {
       case 'POST chernova': return kato(await danni.chernova(az, t.n, t.tekst));
       case 'POST otgovor': return kato(await danni.otgovor(az, t));
       case 'POST novo': return kato(await danni.novo(az, t));
+      case 'POST napomni': return kato(await danni.napomni(az, t.n, t.dni));
+      case 'POST etiket': return kato(await danni.etiket(az, t.n, t.etiket));
+      case 'GET shabloni': return kato(await danni.shabloni(az));
+      case 'POST shabloni': return kato(await danni.zapaziShablon(az, t));
+      case 'POST shabloni/iztriy': return kato(await danni.iztriyShablon(az, t.n));
+      case 'GET izvestiya': return kato(await danni.klyuchZaIzvestiya());
+      case 'POST ustroystvo': return kato(await danni.ustroystvo(az, t));
+      case 'POST ustroystvo/mahni': return kato(await danni.mahniUstroystvo(az, t));
     }
-    if (['GET nastroyki', 'POST nastroyki', 'POST ekip', 'POST izvadi'].includes(deystvie)) {
-      if (az.rolya !== 'upravitel') return otkaz(403, 'Това може само управител.');
-      if (deystvie === 'GET nastroyki') return kato(await danni.nastroyki());
-      return kato(await (deystvie === 'POST nastroyki' ? danni.zapaziNastroyki(t) : deystvie === 'POST ekip' ? danni.dobavi(t) : danni.izvadi(az, t)));
-    }
+    const zaUpravitel = {
+      'GET nastroyki': () => danni.nastroyki(), 'POST nastroyki': () => danni.zapaziNastroyki(t), 'POST ekip': () => danni.dobavi(t), 'POST izvadi': () => danni.izvadi(az, t),
+      'POST etiketi': () => danni.zapaziEtiket(t), 'POST etiketi/iztriy': () => danni.iztriyEtiket(t.n), 'GET otchet': () => danni.otchet(q.get('period')),
+    };
+    if (Object.hasOwn(zaUpravitel, deystvie)) return az.rolya === 'upravitel' ? kato(await zaUpravitel[deystvie]()) : otkaz(403, 'Това може само управител.');
     return otkaz(404, 'Няма такъв адрес.');
   },
 };

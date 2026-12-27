@@ -1,13 +1,13 @@
 // Връзката на екраните със сървъра. Грешката носи текста от сървъра и подробностите му.
-async function zayavka(pat, telo) {
+export async function zayavka(pat, telo) {
   let r;
-  try { r = await fetch(`/api/${pat}`, telo === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(telo) }); } catch { throw new Error('Няма връзка. Проверете интернета и опитайте пак.'); }
+  try { r = await fetch(pat, telo === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(telo) }); } catch { throw new Error('Няма връзка. Проверете интернета и опитайте пак.'); }
   const x = await r.json().catch(() => ({ greshka: 'Нещо се обърка. Опитайте пак след малко.' }));
   if (!r.ok) throw Object.assign(new Error(x.greshka), { ...x, status: r.status });
   return x;
 }
-export const cheti = (pat) => zayavka(pat);
-export const prati = (pat, telo = {}) => zayavka(pat, telo);
+export const cheti = (pat) => zayavka(`/api/${pat}`);
+export const prati = (pat, telo = {}) => zayavka(`/api/${pat}`, telo);
 /** Форма, която показва грешката под полетата си и не се праща два пъти. */
 export function forma(f, pri) {
   f.addEventListener('submit', async (e) => {
