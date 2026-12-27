@@ -28,6 +28,8 @@ const chovek = (x) => ({ imeyl: poshta(x?.emailAddress?.address), ime: edinRed(x
 const hora = (x) => (x ?? []).map(chovek).filter((y) => y.imeyl);
 const OT_CHOVEK = "vhod = 0 AND COALESCE(koy, '') != 'Системата'"; // писмо от нас, което не е автоматично
 const MASHINA = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|newsletter|notifications?)\b/;
+// Домейни, в които пощата е на различни хора: цял такъв домейн не може да е на един служител.
+const OBSHTI_DOMEYNI = ['gmail.com', 'googlemail.com', 'abv.bg', 'mail.bg', 'dir.bg', 'gbg.bg', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com', 'me.com', 'proton.me', 'protonmail.com', 'aol.com', 'mail.ru', 'gmx.de', 'gmx.net', 'web.de'];
 const kato = (m) => ({ emailAddress: { address: m } });
 
 export class Zayavki extends DurableObject {
@@ -57,6 +59,7 @@ export class Zayavki extends DurableObject {
       CREATE TABLE IF NOT EXISTS ustroystva (endpoint TEXT PRIMARY KEY, imeyl TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS izvestiya (n INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT, imeyl TEXT NOT NULL, danni TEXT NOT NULL, opit INTEGER NOT NULL DEFAULT 0, sled INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS kutii (adres TEXT PRIMARY KEY, ime TEXT NOT NULL, aktivna INTEGER NOT NULL DEFAULT 1, komu TEXT, avto INTEGER, chas INTEGER NOT NULL DEFAULT 1, otsenka INTEGER);
+      CREATE TABLE IF NOT EXISTS razpredelenie (adres TEXT PRIMARY KEY, komu TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS dostap (kutiya TEXT NOT NULL, imeyl TEXT NOT NULL, PRIMARY KEY (kutiya, imeyl));
       CREATE TABLE IF NOT EXISTS otsenki (zayavka INTEGER PRIMARY KEY, otsenka INTEGER NOT NULL, komentar TEXT NOT NULL DEFAULT '', koga INTEGER NOT NULL, koy TEXT, imeyl TEXT);
     `);
@@ -270,18 +273,19 @@ export class Zayavki extends DurableObject {
     } else {
       n = this.#novaZayavka({ kutiya, tema: m.subject, ...ot, ime: ot.ime || ot.imeyl, sastoyanie: 'nova', koga });
       this.sql.exec('UPDATE zayavki SET neprochetena = 1 WHERE n = ?', n);
-      this.novini.push({ n, nova: true, komu: this.#slozhiEtiket(n, `${m.subject ?? ''} ${m.bodyPreview ?? ''}`) });
+      this.novini.push({ n, nova: true, komu: this.#slozhiEtiket(n, `${m.subject ?? ''} ${m.bodyPreview ?? ''}`, ot.imeyl) });
       const ot_ = this.#kutiyaNa(n)?.avto;
       if (ot_ && koga >= ot_) this.#nov('potvarzhdenie', n);
     }
     this.#vpishi(m, n, { vhod: true, koga });
     this.#smetniSrok(n);
   }
-  /** Първият етикет, чиято дума започва дума от писмото. Връща на кого е възложена заявката: заради етикета, а иначе заради кутията. */
-  #slozhiEtiket(n, t) {
+  /** Първият етикет, чиято дума започва дума от писмото. Връща на кого е възложена заявката: първо по адреса на клиента, после по домейна му, по етикета и по кутията. */
+  #slozhiEtiket(n, t, ot) {
     const e = this.#vsichki('SELECT * FROM etiketi ORDER BY n').find(({ dumi }) => dumi && new RegExp(`(^|[^\\p{L}\\p{N}])(${dumi.split(', ').map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'iu').test(t));
     if (e) this.sql.exec('UPDATE zayavki SET etiket = ? WHERE n = ?', e.n, n);
-    const k = this.#kutiyaNa(n), [komu, zashto] = [[e?.komu, `заради етикета „${e?.ime}“`], [k?.komu, `заради кутията „${k?.ime}“`]].find(([m]) => m && this.#vizhda(m, k.adres)) ?? [];
+    const po = (adres) => this.#edin('SELECT komu FROM razpredelenie WHERE adres = ?', adres)?.komu, domeyn = `@${ot.split('@')[1]}`;
+    const k = this.#kutiyaNa(n), [komu, zashto] = [[po(ot), `заради адреса ${ot}`], [po(domeyn), `заради адресите ${domeyn}`], [e?.komu, `заради етикета „${e?.ime}“`], [k?.komu, `заради кутията „${k?.ime}“`]].find(([m]) => m && this.#vizhda(m, k.adres)) ?? [];
     if (!komu) return null;
     this.sql.exec("UPDATE zayavki SET poel = ?, sastoyanie = 'raboti' WHERE n = ?", komu, n);
     this.#otbelezhi(n, { ime: 'Системата' }, 'poe', `Възложена на ${this.#imeNa(komu)} ${zashto}`);
@@ -648,6 +652,21 @@ export class Zayavki extends DurableObject {
     return { ok: true };
   }
 
+  // ---- адреси на клиенти, които са на определен служител
+  razpredeli(t) {
+    const komu = poshta(t.komu), adresi = [...new Set(poshta(t.adresi).split(/[\s,;]+/).filter(Boolean))];
+    if (!adresi.length) return otkaz(422, 'Въведете поне един адрес.');
+    if (!this.#eEkip(komu)) return otkaz(422, 'Изберете служител.');
+    if (adresi.length > 200 || this.#edin('SELECT COUNT(*) AS x FROM razpredelenie').x + adresi.length > 2000) return otkaz(422, 'Най-много 200 адреса наведнъж и 2000 общо.');
+    for (const a of adresi) {
+      if (!imeylLi(a.startsWith('@') ? `x${a}` : a)) return otkaz(422, `Проверете адреса ${a}.`);
+      if (a.startsWith('@') && OBSHTI_DOMEYNI.includes(a.slice(1))) return otkaz(422, `${a} е на много различни хора. Въведете целите адреси.`);
+    }
+    for (const a of adresi) this.sql.exec('INSERT OR REPLACE INTO razpredelenie VALUES (?, ?)', a, komu);
+    return { ok: true, broy: adresi.length };
+  }
+  mahniAdres(t) { this.sql.exec('DELETE FROM razpredelenie WHERE adres = ?', poshta(t.adres)); return { ok: true }; }
+
   // ---- известия
   async #vapid() {
     if (!this.#nastroyka('vapid')) { const k = await izvestiya.novKlyuch(); if (!this.#nastroyka('vapid')) this.#zapazi('vapid', k); }
@@ -766,6 +785,7 @@ export class Zayavki extends DurableObject {
       tekstove: this.#tekstove(), srokChasa: this.#srokMs() / CHAS,
       vreme: rv, rabotim: vreme.rabotimLi(sega, rv), otvaryame: otvaryame && vreme.sDumi(otvaryame),
       etiketi: this.#vsichki('SELECT * FROM etiketi').sort((a, b) => a.ime.localeCompare(b.ime, 'bg')), hora: this.#hora(),
+      razpredelenie: this.#vsichki('SELECT adres, komu FROM razpredelenie ORDER BY adres'),
       ekip: this.#vsichki('SELECT imeyl, ime, dlazhnost FROM ekip WHERE dostap = 1 ORDER BY imeyl'), upraviteli: this.#upraviteli(), kutiya: this.env.KUTIYA,
       kutii: this.#kutii().map((k) => { const s = this.#nastroyka(`poshta|${k.adres}`); return { ...k, aktivna: k.aktivna === 1, chas: k.chas === 1, avto: Boolean(k.avto), otsenka: Boolean(k.otsenka), hora: this.#hora(k.adres).map((h) => h.imeyl), procheteno: s?.procheteno ?? null, greshka: s?.greshka ?? null }; }),
     };
@@ -827,6 +847,7 @@ export class Zayavki extends DurableObject {
     this.sql.exec('UPDATE ekip SET dostap = 0 WHERE imeyl = ?', m);
     this.sql.exec('DELETE FROM sesii WHERE imeyl = ?', m);
     for (const x of ['chernovi', 'ustroystva', 'napomnyaniya', 'izvestiya', 'dostap']) this.sql.exec(`DELETE FROM ${x} WHERE imeyl = ?`, m);
+    if (!this.#eEkip(m)) this.sql.exec('DELETE FROM razpredelenie WHERE komu = ?', m);
     if (!this.#eEkip(m)) for (const { n } of this.#vsichki(`SELECT n FROM zayavki WHERE poel = ? AND ${OTVORENI}`, m)) await this.vazlozhi({ ...az, vsichko: true }, n, '');
     return { ok: true };
   }
@@ -920,10 +941,11 @@ export class Zayavki extends DurableObject {
   obrabotvane({ imeyl }) {
     const m = poshta(imeyl), koga = (ms) => new Date(ms).toISOString();
     const moi = m ? this.#vsichki('SELECT * FROM zayavki WHERE imeyl = ?1 OR n IN (SELECT zayavka FROM pisma WHERE ot = ?1) ORDER BY n DESC', m) : [];
+    const vSpisaka = m ? this.#edin('SELECT komu FROM razpredelenie WHERE adres = ?', m) : null;
     return {
-      nameren: moi.length > 0, nepalno: [], belezhki: [`Самите писма са в Microsoft 365 и се търсят там, в кутиите ${this.#kutii().map((k) => k.adres).join(', ')}.`],
+      nameren: moi.length > 0 || Boolean(vSpisaka), nepalno: [], belezhki: [`Самите писма са в Microsoft 365 и се търсят там, в кутиите ${this.#kutii().map((k) => k.adres).join(', ')}.`],
       pravila: { zashto: 'За отговор на писма до БУЛАДМИН.', koy: 'Служителите на БУЛАДМИН с достъп до общата поща.', srok: `Списъкът се пази ${PAZI_MESETSI} месеца след последното писмо.` },
-      danni: moi.map((z) => ({ ime: `Заявка ${nomerNa(z.n)}`, redove: [['Кутия', z.kutiya], ['Име', z.ime], ['Имейл', z.imeyl], ['Тема', z.tema], ['Писма', String(this.#edin('SELECT COUNT(*) AS x FROM pisma WHERE zayavka = ?', z.n).x)], ...this.#vsichki('SELECT ime FROM etiketi WHERE n = ?', z.etiket).map((e) => ['Етикет', e.ime]), ...this.#vsichki('SELECT otsenka, komentar FROM otsenki WHERE zayavka = ?', z.n).map((o) => ['Оценка от клиента', `${o.otsenka} от 5${o.komentar && `: ${o.komentar}`}`]), ...this.#vsichki("SELECT kakvo FROM zhurnal WHERE zayavka = ? AND vid = 'belezhka'", z.n).map((b) => ['Вътрешна бележка', b.kakvo])] })),
+      danni: [...(vSpisaka ? [{ ime: 'Списък с адреси', redove: [['Имейл', m], ['Заявките отиват при', this.#imeNa(vSpisaka.komu)]] }] : []), ...moi.map((z) => ({ ime: `Заявка ${nomerNa(z.n)}`, redove: [['Кутия', z.kutiya], ['Име', z.ime], ['Имейл', z.imeyl], ['Тема', z.tema], ['Писма', String(this.#edin('SELECT COUNT(*) AS x FROM pisma WHERE zayavka = ?', z.n).x)], ...this.#vsichki('SELECT ime FROM etiketi WHERE n = ?', z.etiket).map((e) => ['Етикет', e.ime]), ...this.#vsichki('SELECT otsenka, komentar FROM otsenki WHERE zayavka = ?', z.n).map((o) => ['Оценка от клиента', `${o.otsenka} от 5${o.komentar && `: ${o.komentar}`}`]), ...this.#vsichki("SELECT kakvo FROM zhurnal WHERE zayavka = ? AND vid = 'belezhka'", z.n).map((b) => ['Вътрешна бележка', b.kakvo])] }))],
       zapisi: moi.flatMap((z) => this.#vsichki('SELECT * FROM zhurnal WHERE zayavka = ?', z.n).map((x) => ({ koga: koga(x.koga), kade: `Заявка ${nomerNa(z.n)}`, koy: x.koy, kakvo: x.vid === 'belezhka' ? 'Написа бележка' : x.kakvo, ekip: !['Системата', 'Клиентът'].includes(x.koy) }))),
     };
   }

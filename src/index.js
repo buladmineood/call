@@ -141,6 +141,7 @@ export default {
     const zaUpravitel = {
       'GET nastroyki': () => danni.nastroyki(), 'POST nastroyki': () => danni.zapaziNastroyki(t), 'POST ekip': () => danni.dobavi(t), 'POST izvadi': () => danni.izvadi(az, t),
       'POST etiketi': () => danni.zapaziEtiket(t), 'POST etiketi/iztriy': () => danni.iztriyEtiket(t.n), 'GET otchet': () => danni.otchet(az, q.get('period'), q.get('kutiya')), 'POST kutii': () => danni.zapaziKutiya(az, t),
+      'POST razpredeli': () => danni.razpredeli(t), 'POST razpredeli/mahni': () => danni.mahniAdres(t),
     };
     if (Object.hasOwn(zaUpravitel, deystvie)) return az.rolya === 'upravitel' ? kato(await zaUpravitel[deystvie]()) : otkaz(403, 'Това може само управител.');
     return otkaz(404, 'Няма такъв адрес.');

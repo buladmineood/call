@@ -19,7 +19,7 @@ const naImeyl = (s) => s.kodove.map((k) => ({ do: k.message.toRecipients[0].emai
 beforeEach(async () => { await runInDurableObject(danni(), (o) => { o.env.PRIMER = ''; }); });
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const t of ['ustroystva', 'izvestiya', 'napomnyaniya', 'etiketi', 'opashka', 'shabloni']) await sql(`DELETE FROM ${t}`);
+  for (const t of ['ustroystva', 'izvestiya', 'napomnyaniya', 'etiketi', 'opashka', 'shabloni', 'razpredelenie']) await sql(`DELETE FROM ${t}`);
   await danni().zapaziNastroyki({ srokChasa: 0, vreme: VINAGI }); await danni().zapaziKutiya({}, { adres: KUTIYA, avto: false, otsenka: false, komu: '' });
 });
 
@@ -295,4 +295,20 @@ test('преходът към много кутии пази докъде е п�
   expect((await u.api('nastroyki')).x.kutii).toMatchObject([{ adres: KUTIYA, avto: true, otsenka: false, chas: true, procheteno: 7 }, { adres: 'dpo@buladmin.eu', avto: false, chas: false, hora: [] }, { adres: 'booking@buladmin.eu', hora: [] }]);
   expect(JSON.parse((await sql("SELECT stoynost FROM nastroyki WHERE ime = 'poshta|call@buladmin.eu'"))[0].stoynost)).toMatchObject({ nachalo: 5, inbox: expect.stringContaining('/a'), sentitems: 'b' });
   expect((await g.api('spisak')).x.kutii.map((k) => k.adres)).toEqual([KUTIYA]);
+  await sql("DELETE FROM nastroyki WHERE ime LIKE 'poshta|%'"); // измислените връзки не остават за следващия тест
+});
+test('списък с адреси: заявката отива при служителя; адресът е пред домейна, етикета и кутията', async () => {
+  const s = await kutiya(), u = await sluzhitel(), g = await sluzhitel(GEO, 'Георги Иванов'), PET = 'petya@firma.example.com', a = 'Shef@Stroy.example.com'; await sluzhitel(PET, 'Петя');
+  expect((await g.api('razpredeli', { adresi: a, komu: GEO })).status).toBe(403);
+  for (const x of [{ adresi: '', komu: GEO }, { adresi: a, komu: 'chuzhd@example.com' }, { adresi: `${a} грешен`, komu: GEO }, { adresi: '@gmail.com', komu: GEO }]) expect((await u.api('razpredeli', x)).status, JSON.stringify(x)).toBe(422);
+  expect((await u.api('nastroyki')).x.razpredelenie).toEqual([]);
+  await u.api('razpredeli', { adresi: '@stroy.example.com\nedin@example.com, dva@example.com', komu: PET }); await u.api('razpredeli', { adresi: a, komu: GEO });
+  await u.api('etiketi', { ime: 'Оферти', dumi: 'оферта', komu: UPR }); await u.api('kutii', { adres: KUTIYA, komu: UPR });
+  const prati = async (m, kade = {}) => { const v = s.vlez({ subject: 'Оферта', from: adres(m), ...kade }); await procheti(); const [z] = await sql('SELECT poel FROM zayavki WHERE n = (SELECT zayavka FROM pisma WHERE id = ?)', v.id); return z.poel; };
+  expect(await prati('shef@stroy.example.com')).toBe(GEO); expect(await prati('drug@stroy.example.com')).toBe(PET);
+  expect(await prati('dva@example.com')).toBe(PET); expect(await prati('x@podstroy.example.com')).toBe(UPR);
+  expect(await prati('edin@example.com', { kutiya: 'dpo@buladmin.eu' })).toBeNull(); // Петя няма достъп до ДЛЗД
+  expect((await danni().obrabotvane({ imeyl: 'EDIN@example.com' })).danni[0]).toMatchObject({ ime: 'Списък с адреси' });
+  await u.api('razpredeli/mahni', { adres: a }); expect(await prati('shef@stroy.example.com')).toBe(PET);
+  await u.api('izvadi', { imeyl: PET }); expect((await u.api('nastroyki')).x.razpredelenie).toEqual([]);
 });
