@@ -19,9 +19,9 @@ export function tekstKamHtml(tekst) {
 }
 
 /** Подписът от бранд кита (05_Email/signature.html). */
-export function podpis(env, { ime, dlazhnost, telefon }) {
+export function podpis(env, { ime, dlazhnost, telefon, kutiya = env.KUTIYA }) {
   const vrazka = (adres, t, tsvyat = '#10294C') => `<a href="${esc(adres)}" style="color:${tsvyat};text-decoration:none">${esc(t)}</a>`;
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="${SHRIFT};font-size:14px;line-height:21px;color:#10294C"><tr><td style="padding-right:20px;border-right:2px solid #B5862A;vertical-align:middle"><img src="${esc(env.VANSHEN)}/otsenka/brand/signature-logo.png" width="190" height="44" alt="BULADMIN" style="display:block;border:0"></td><td style="padding-left:20px"><strong style="font-size:16px">${esc(ime)}</strong><br>${dlazhnost ? `<span style="color:#4A5A73">${esc(dlazhnost)}</span><br>` : ''}${telefon ? `${vrazka(`tel:${telefon.replace(/[^\d+]/g, '')}`, telefon)}<br>` : ''}${vrazka(`mailto:${env.KUTIYA}`, env.KUTIYA)}<br>${vrazka('https://www.buladmin.eu', 'www.buladmin.eu', '#80590F')}</td></tr></table>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="${SHRIFT};font-size:14px;line-height:21px;color:#10294C"><tr><td style="padding-right:20px;border-right:2px solid #B5862A;vertical-align:middle"><img src="${esc(env.VANSHEN)}/otsenka/brand/signature-logo.png" width="190" height="44" alt="BULADMIN" style="display:block;border:0"></td><td style="padding-left:20px"><strong style="font-size:16px">${esc(ime)}</strong><br>${dlazhnost ? `<span style="color:#4A5A73">${esc(dlazhnost)}</span><br>` : ''}${telefon ? `${vrazka(`tel:${telefon.replace(/[^\d+]/g, '')}`, telefon)}<br>` : ''}${vrazka(`mailto:${kutiya}`, kutiya)}<br>${vrazka('https://www.buladmin.eu', 'www.buladmin.eu', '#80590F')}</td></tr></table>`;
 }
 
 const buton = (adres, t) => `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 20px"><tr><td style="background:#10294C;border-radius:8px"><a href="${esc(adres)}" style="display:inline-block;padding:12px 24px;${SHRIFT};font-size:16px;font-weight:bold;color:#FFFFFF;text-decoration:none">${esc(t)}</a></td></tr></table>`;
@@ -44,7 +44,7 @@ export const AVTOMATICHNI = {
   raboten: 'Здравейте,\n\nПолучихме писмото Ви. Номерът на заявката е **{номер}**.\n\nЩе Ви отговори служител на БУЛАДМИН. Това потвърждение е автоматично.',
   pochiven: 'Здравейте,\n\nПолучихме писмото Ви. Номерът на заявката е **{номер}**.\n\nВ момента не работим. Отваряме отново: **{отваряме}** Тогава ще Ви отговори служител на БУЛАДМИН.\n\nТова потвърждение е автоматично.',
 };
-export const potvarzhdenie = (nomer, tekst, otvaryame) => list({ nomer, tyalo: tekstKamHtml(tekst.replaceAll('{номер}', nomer).replaceAll('{отваряме}', otvaryame)), chas: true });
+export const potvarzhdenie = (nomer, tekst, otvaryame, chas) => list({ nomer, tyalo: tekstKamHtml(tekst.replaceAll('{номер}', nomer).replaceAll('{отваряме}', otvaryame)), chas });
 /** Молба за оценка: всяко число е връзка. */
 export function otsenka(env, nomer, klyuch) {
   const chislo = (n) => `<td style="padding-right:8px"><a href="${esc(env.VANSHEN)}/otsenka/#k=${klyuch}&amp;o=${n}" style="display:block;width:46px;line-height:46px;text-align:center;border:1px solid #10294C;border-radius:8px;font-size:18px;font-weight:bold;color:#10294C;text-decoration:none">${n}</a></td>`;

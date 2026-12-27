@@ -125,13 +125,13 @@ test('потвърждение с номера само когато е вклю
   s.sled = Date.now() + 60_000;
   s.vlez({ from: adres(bez) }); await procheti(); await budilnik();
   expect(s.poslednoto()).toBeUndefined();
-  await danni().zapaziNastroyki({ potvarzhdenie: true });
+  await danni().zapaziKutiya({}, { adres: KUTIYA, avto: true });
   s.vlez({ from: adres(m) }); s.vlez({ from: adres(`noreply@${m.split('@')[0]}.example.com`) }); s.vlez({ from: adres(nov()), internetMessageHeaders: [{ name: 'List-Unsubscribe', value: '<x>' }] }); s.vlez({ from: adres(nov()), internetMessageHeaders: [{ name: 'Auto-Submitted', value: 'auto-replied' }] });
   await procheti(); await budilnik();
   const prateni = [...s.pisma.values()].filter((y) => y.papka === 'sentitems');
   expect(prateni.map((y) => y.toRecipients[0].emailAddress.address)).toEqual([m]);
   expect((await tarsi(x, m))[0]).toMatchObject({ sastoyanie: 'nova', poel: null, otgovoril: null }); // още чака човек
-  await danni().zapaziNastroyki({ potvarzhdenie: false });
+  await danni().zapaziKutiya({}, { adres: KUTIYA, avto: false });
 });
 test('кой е поел се вижда и в Outlook, а чуждите категории остават', async () => {
   const s = await kutiya(), x = await sluzhitel(), m = nov(), p = s.vlez({ from: adres(m), categories: ['Важно'] }); await procheti();
@@ -145,10 +145,10 @@ test('Microsoft не отговаря: списъкът казва, четене
   const s = await kutiya(), x = await sluzhitel(), m = nov();
   s.greshka = () => Response.json({ error: { code: 'ErrorAccessDenied' } }, { status: 403 });
   await procheti();
-  expect((await x.api('spisak')).x.greshka).toMatchObject({ kod: 403 });
+  expect((await x.api('spisak')).x.kutii).toMatchObject([{ adres: KUTIYA, greshka: { kod: 403 } }]);
   let vednazh = true;
   s.greshka = (metod, pat) => { if (vednazh && pat.includes('/inbox/')) { vednazh = false; return Response.json({ error: { code: 'syncStateNotFound' } }, { status: 410 }); } return null; };
   s.vlez({ from: adres(m) }); await procheti();
-  expect((await x.api('spisak')).x.greshka).toBeNull();
+  expect((await x.api('spisak')).x.kutii[0].greshka).toBeNull();
   expect(await tarsi(x, m)).toHaveLength(1);
 });

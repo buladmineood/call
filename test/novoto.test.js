@@ -20,7 +20,7 @@ beforeEach(async () => { await runInDurableObject(danni(), (o) => { o.env.PRIMER
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const t of ['ustroystva', 'izvestiya', 'napomnyaniya', 'etiketi', 'opashka', 'shabloni']) await sql(`DELETE FROM ${t}`);
-  await danni().zapaziNastroyki({ potvarzhdenie: false, otsenka: false, srokChasa: 0, vreme: VINAGI });
+  await danni().zapaziNastroyki({ srokChasa: 0, vreme: VINAGI }); await danni().zapaziKutiya({}, { adres: KUTIYA, avto: false, otsenka: false, komu: '' });
 });
 
 test('готовите отговори: свои, общи и кой може да ги променя', async () => {
@@ -40,7 +40,6 @@ test('готовите отговори: свои, общи и кой може �
 test('скрито копие, бутон за час и номер в текста', async () => {
   const s = await kutiya(), x = await sluzhitel(), m = nov(), tayno = nov(); s.vlez({ from: adres(m) }); await procheti();
   const z = await namer(x, m);
-  expect((await otgovori(x, z.n, { tekst: 'Здравейте, {име}' })).status).toBe(422);
   expect((await otgovori(x, z.n, { skrito: 'грешен' })).status).toBe(422);
   expect((await otgovori(x, z.n, { skrito: `${tayno}, ${m}`, tekst: 'Номер {номер}', chas: true })).status).toBe(200);
   const p = s.poslednoto();
@@ -56,7 +55,8 @@ test('скрито копие, бутон за час и номер в текс�
 test('автоматичният отговор е според работното време', async () => {
   const s = await kutiya(); const x = await sluzhitel(); s.sled = Date.now() + 60_000;
   expect((await x.api('nastroyki', { tekstove: { raboten: 'без номер', pochiven: '{номер}' } })).status).toBe(422);
-  expect((await x.api('nastroyki', { potvarzhdenie: true, vreme: VINAGI, tekstove: { raboten: 'ОТВОРЕНО {номер}', pochiven: 'ЗАТВОРЕНО {номер} до {отваряме}' } })).status).toBe(200);
+  expect((await x.api('nastroyki', { vreme: VINAGI, tekstove: { raboten: 'ОТВОРЕНО {номер}', pochiven: 'ЗАТВОРЕНО {номер} до {отваряме}' } })).status).toBe(200);
+  await x.api('kutii', { adres: KUTIYA, avto: true });
   s.vlez({ from: adres(nov()) }); await procheti(); await budilnik();
   expect(s.poslednoto().body.content).toMatch(/ОТВОРЕНО CALL-\d+/); expect(s.poslednoto().body.content).toContain('Запазете час');
   await x.api('nastroyki', { vreme: { ...VINAGI, pochivni: [DNES()] } });
@@ -113,7 +113,7 @@ test('етикет по дума, с възлагане; само управит
 });
 test('оценка: иска се веднъж след отговор, приема се само с ключа от писмото', async () => {
   const s = await kutiya(), x = await sluzhitel(), g = await sluzhitel(GEO, 'Георги Иванов'), m = nov(), bez = nov();
-  await x.api('nastroyki', { otsenka: true });
+  await x.api('kutii', { adres: KUTIYA, otsenka: true });
   s.vlez({ from: adres(m) }); s.vlez({ from: adres(bez) }); await procheti();
   const z = await namer(x, m), y = await namer(x, bez);
   await otgovori(g, z.n, { priklyuchi: true }); await x.api('priklyuchi', { n: y.n });
@@ -227,4 +227,72 @@ test('базата отпреди промяната се допълва, без
   });
   await budilnik();
   expect((await namer(x, m)).prosrochena).toBe(true); expect(naImeyl(s)).toEqual([]);
+});
+
+test('{име}, {номер} и {служител} се попълват и когато са написани на ръка', async () => {
+  const s = await kutiya(), x = await sluzhitel(), a = nov(), b = nov(); s.vlez({ from: adres(a, 'Елена') }); s.vlez({ from: adres(b) }); await procheti();
+  const tekst = 'Здравейте, {име},\n\nНомер {номер}. { Служител }';
+  for (const [m, pozdrav] of [[a, 'Здравейте, Елена,'], [b, 'Здравейте,<']]) {
+    const z = await namer(x, m); await x.api('chernova', { n: z.n, tekst });
+    expect(await (await x.zayavka(`/api/pregled?n=${z.n}`)).text()).toContain(pozdrav);
+    expect((await otgovori(x, z.n, { tekst })).status).toBe(200);
+    expect(s.poslednoto().body.content).toContain(pozdrav); expect(s.poslednoto().body.content).toContain(`Номер ${z.nomer}. Мария Петрова`);
+  }
+  expect((await x.api('novo', { do: nov(), tema: 'Т', tekst })).status).toBe(200);
+  expect(s.poslednoto().body.content).not.toContain('{');
+});
+test('кутия за отдел: без достъп нищо от нея не се вижда, и от управител', async () => {
+  const s = await kutiya(), u = await sluzhitel(), g = await sluzhitel(GEO, 'Георги Иванов'), p = await sluzhitel('petya@firma.example.com', 'Петя'), D = 'dpo@buladmin.eu', m = nov();
+  expect((await g.api('kutii', { adres: D, hora: [GEO] })).status).toBe(403);
+  for (const x of [{ adres: 'x@example.com', ime: 'Х' }, { adres: 'nova@buladmin.eu' }, { adres: D, hora: [GEO], komu: 'petya@firma.example.com' }]) expect((await u.api('kutii', x)).status).toBe(422);
+  expect((await u.api('kutii', { adres: D, hora: [GEO, 'chuzhd@example.com'], komu: GEO })).status).toBe(200);
+  await u.api('ustroystvo', { abonament: abonament('u') }); await g.api('ustroystvo', { abonament: abonament('g') });
+  const pr = usluga(), vlyazlo = s.vlez({ kutiya: D, from: adres(m, 'Никола'), subject: 'Моите данни', faylove: [{ id: 'f', name: 'a', isInline: false, danni: 'x' }] }); await procheti(); await budilnik();
+  expect(pr.map((y) => y.n)).toEqual(['g']);
+  const z = await namer(g, m); expect(z).toMatchObject({ kutiya: { adres: D, ime: 'ДЛЗД' }, poel: 'Георги Иванов' });
+  const { n } = z, pn = (await vizh(g, n)).pisma[0].n, predi = (await u.api('otchet')).x.ot_klienti;
+  expect((await vizh(g, n)).hora.map((h) => h.imeyl)).toEqual([GEO]);
+  for (const x of [u, p]) {
+    expect(await namer(x, m)).toBeUndefined(); expect((await x.api(`spisak?q=${m}&kutiya=${D}`)).x.zayavki).toEqual([]);
+    for (const a of [`zayavka?n=${n}`, `pismo?n=${pn}`, `faylove?n=${pn}`, `prilozhenie/${pn}/f`]) expect((await x.zayavka(`/api/${a}`)).status, a).toBe(404);
+    for (const [a, t] of [['poemi', { vmesto: GEO }], ['vazlozhi', { komu: UPR }], ['priklyuchi'], ['otvori'], ['belezhka', { tekst: 'х' }], ['chernova', { tekst: 'х' }], ['napomni', { dni: 1 }], ['etiket', { etiket: '' }], ['otgovor', { do: m, tekst: 'х', posledno: 1e9 }]]) expect((await x.api(a, { n, ...t })).status, a).toBe(404);
+    expect((await x.api('novo', { ot: D, do: m, tema: 'Т', tekst: 'Т' })).status).toBe(403);
+  }
+  expect((await g.api('vazlozhi', { n, komu: UPR })).status).toBe(422);
+  // Отговорът излиза от същата кутия, с нейния адрес в подписа.
+  expect((await otgovori(g, n)).status).toBe(200);
+  expect(s.poslednoto()).toMatchObject({ kutiya: D }); expect(s.poslednoto().body.content).toContain(`mailto:${D}`);
+  // Същият разговор и номер в общата поща правят отделна заявка.
+  s.vlez({ from: adres(m), conversationId: vlyazlo.conversationId, subject: `Re: [${z.nomer}]` }); await procheti();
+  expect((await namer(u, m)).n).not.toBe(n);
+  expect((await u.api('otchet')).x.ot_klienti).toBe(predi + 1);
+  // Отнет достъп: заявката става свободна, а изтеклото напомняне не издава нищо.
+  await g.api('chernova', { n, tekst: 'тайно' }); await u.api('kutii', { adres: D, hora: ['petya@firma.example.com'], komu: '' });
+  expect((await g.api(`zayavka?n=${n}`)).status).toBe(404); expect((await vizh(p, n)).poel).toBeNull();
+  expect(await sql('SELECT * FROM chernovi WHERE zayavka = ?', n)).toEqual([]);
+  await u.api('kutii', { adres: D, hora: [] });
+});
+test('просрочена в отдел без управител: известие до хората с достъп; спряна кутия не се чете', async () => {
+  const s = await kutiya(), u = await sluzhitel(), D = 'dpo@buladmin.eu', m = nov(); await sluzhitel(GEO, 'Георги Иванов');
+  await u.api('nastroyki', { srokChasa: 4 }); await sql('UPDATE zayavki SET prosrochena = 1');
+  await u.api('kutii', { adres: D, hora: [GEO] });
+  s.vlez({ kutiya: D, from: adres(m), receivedDateTime: new Date(Date.now() - 5 * 3_600_000).toISOString() }); await procheti(); await budilnik();
+  expect(naImeyl(s).map((y) => y.do)).toEqual([GEO]);
+  await u.api('kutii', { adres: D, aktivna: false, hora: [] }); s.zayavki.length = 0; await procheti();
+  expect(s.zayavki.some((y) => y.pat.includes('dpo'))).toBe(false); expect(s.zayavki.some((y) => y.pat.includes('booking'))).toBe(true);
+  expect((await u.api('kutii', { adres: KUTIYA, aktivna: false })).status).toBe(200);
+  expect((await u.api('nastroyki')).x.kutii[0]).toMatchObject({ adres: KUTIYA, aktivna: true }); // общата не се спира
+  await u.api('kutii', { adres: D, aktivna: true });
+});
+test('преходът към много кутии пази докъде е прочетено, включения автоматичен отговор и достъпа', async () => {
+  await kutiya(); const u = await sluzhitel(), g = await sluzhitel(GEO, 'Георги Иванов');
+  await runInDurableObject(danni(), (o, st) => {
+    const q = (...a) => st.storage.sql.exec(...a);
+    q('DELETE FROM kutii'); q('DELETE FROM dostap'); q("DELETE FROM nastroyki WHERE ime LIKE 'poshta|%'");
+    for (const [k, v] of Object.entries({ versiya: 2, nachalo: 5, procheteno: 7, delta_inbox: 'https://graph.microsoft.com/v1.0/users/call@buladmin.eu/a', delta_sentitems: 'b', potvarzhdenie: 9 })) q('INSERT OR REPLACE INTO nastroyki VALUES (?, ?)', k, JSON.stringify(v));
+    new o.constructor(st, env);
+  });
+  expect((await u.api('nastroyki')).x.kutii).toMatchObject([{ adres: KUTIYA, avto: true, otsenka: false, chas: true, procheteno: 7 }, { adres: 'dpo@buladmin.eu', avto: false, chas: false, hora: [] }, { adres: 'booking@buladmin.eu', hora: [] }]);
+  expect(JSON.parse((await sql("SELECT stoynost FROM nastroyki WHERE ime = 'poshta|call@buladmin.eu'"))[0].stoynost)).toMatchObject({ nachalo: 5, inbox: expect.stringContaining('/a'), sentitems: 'b' });
+  expect((await g.api('spisak')).x.kutii.map((k) => k.adres)).toEqual([KUTIYA]);
 });

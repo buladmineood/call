@@ -7,7 +7,7 @@ const ekran = $('#ekran'), ZONA = 'Europe/Sofia', OBNOVI_MS = 30_000, MAKS_FAYLO
 const POGLEDI = { novi: 'Нови', moi: 'Мои', prosrocheni: 'Просрочени', otvoreni: 'Всички отворени', priklyucheni: 'Приключени' };
 const DRUGI = { novo: 'Ново писмо', shabloni: 'Готови отговори', izvestiya: 'Известия', podpis: 'Моят подпис' }, ZA_UPRAVITEL = { otchet: 'Отчет', nastroyki: 'Настройки' };
 const SASTOYANIYA = { nova: 'нова', raboti: 'в работа', chaka: 'чака клиента', priklyuchena: 'приключена' };
-let az, broy = {}, obnovyavane = 0, otvarya = 0, filtar = { q: '', sluzhitel: '', etiket: '' };
+let az, mnogoKutii = false, broy = {}, obnovyavane = 0, otvarya = 0, filtar = { q: '', sluzhitel: '', etiket: '', kutiya: '' };
 
 const data = (ms, kak) => new Date(ms).toLocaleString('bg-BG', { timeZone: ZONA, hourCycle: 'h23', ...kak });
 const koga = (ms) => (data(ms, { dateStyle: 'short' }) === data(Date.now(), { dateStyle: 'short' }) ? `днес, ${data(ms, { hour: '2-digit', minute: '2-digit' }).replace(/ ч\.$/, '')}` : data(ms, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/ ч\.$/, ''));
@@ -26,26 +26,28 @@ const izborEtiket = (etiketi, sega, prazno) => h`<option value="">${prazno}</opt
 const pokazvat = (html) => { ekran.innerHTML = html; };
 
 // ---- списък
-const red = (z) => h`<li class="${z.neprochetena || z.sastoyanie === 'nova' ? 'nova' : ''}"><a href="#z=${z.n}"><span class="nomer">${z.nomer}</span><span class="sredata"><span class="tema">${z.tema}</span><span class="s otkas">${z.ime}${z.otkas && `: ${z.otkas}`}</span></span><span class="kray"><span class="znatsi">${z.etiket && h`<span class="znak etiket">${z.etiket}</span>`}${z.prosrochena ? h`<span class="znak prosrochena">просрочена</span>` : h`<span class="znak ${z.sastoyanie}">${SASTOYANIYA[z.sastoyanie]}</span>`}</span><span>${z.sastoyanie === 'priklyuchena' && z.priklyuchil ? `приключи ${z.priklyuchil}` : z.poel ? `пое ${z.poel}` : z.otgovoril ? `отговори ${z.otgovoril}` : 'свободна'}</span><span>${koga(z.posledno)}</span></span></a></li>`;
-const zaSpisak = (pogled, predi = '') => cheti(`spisak?${new URLSearchParams({ pogled, q: filtar.q, sluzhitel: filtar.sluzhitel, etiket: filtar.etiket, predi })}`);
+const red = (z) => h`<li class="${z.neprochetena || z.sastoyanie === 'nova' ? 'nova' : ''}"><a href="#z=${z.n}"><span class="nomer">${z.nomer}</span><span class="sredata"><span class="tema">${z.tema}</span><span class="s otkas">${z.ime}${z.otkas && `: ${z.otkas}`}</span></span><span class="kray"><span class="znatsi">${mnogoKutii && h`<span class="znak etiket">${z.kutiya.ime}</span>`}${z.etiket && h`<span class="znak etiket">${z.etiket}</span>`}${z.prosrochena ? h`<span class="znak prosrochena">просрочена</span>` : h`<span class="znak ${z.sastoyanie}">${SASTOYANIYA[z.sastoyanie]}</span>`}</span><span>${z.sastoyanie === 'priklyuchena' && z.priklyuchil ? `приключи ${z.priklyuchil}` : z.poel ? `пое ${z.poel}` : z.otgovoril ? `отговори ${z.otgovoril}` : 'свободна'}</span><span>${koga(z.posledno)}</span></span></a></li>`;
+const zaSpisak = (pogled, predi = '') => cheti(`spisak?${new URLSearchParams({ pogled, q: filtar.q, sluzhitel: filtar.sluzhitel, etiket: filtar.etiket, kutiya: filtar.kutiya, predi })}`);
 const PRAZNO = { novi: 'Няма нови заявки.', moi: 'Нямате отворени заявки.', prosrocheni: 'Няма просрочени заявки.', otvoreni: 'Няма отворени заявки.', priklyucheni: 'Още няма приключени заявки.' };
-const sastoyanieNaPoshtata = (x) => (x.greshka ? h`<p class="saobshtenie vnimanie" role="status">Пощата не се обновява от ${x.procheteno ? koga(x.procheteno) : 'началото'}. Microsoft 365 не отговаря${[401, 403].includes(x.greshka.kod) ? ' или няма дадени права за кутията' : ''}. Опитваме отново сами.</p>` : '');
+const neSeChete = (k) => h`${k.ime} (${k.adres}) не се обновява от ${k.procheteno ? koga(k.procheteno) : 'началото'}. ${[401, 403].includes(k.greshka.kod) ? 'Няма дадени права за кутията в Microsoft 365.' : k.greshka.kod === 404 ? 'Няма такава кутия в Microsoft 365.' : 'Microsoft 365 не отговаря.'}`;
+const sastoyanieNaPoshtata = (x) => (x.kutii.some((k) => k.greshka) ? h`<div class="saobshtenie vnimanie" role="status">${x.kutii.filter((k) => k.greshka).map((k) => h`<p>${neSeChete(k)} Опитваме отново сами.</p>`)}</div>` : !x.kutii.length ? h`<p class="saobshtenie vnimanie" role="status">Още нямате достъп до нито една кутия. Управителят го дава от „Настройки“.</p>` : '');
+const izborKutiya = (kutii, sega, prazno) => h`${prazno && h`<option value="">${prazno}</option>`}${kutii.map((k) => h`<option value="${k.adres}" ${k.adres === sega ? 'selected' : ''}>${k.ime} (${k.adres})</option>`)}`;
 
 async function spisak(pogled) {
   const moy = ++otvarya, x = await zaSpisak(pogled);
   if (moy !== otvarya) return;
-  broy = x.broy; menyu(pogled);
+  broy = x.broy; mnogoKutii = x.kutii.length > 1; menyu(pogled);
   ekran.innerHTML = h`<div class="glava"><h1>${POGLEDI[pogled]}</h1><a class="buton" href="#novo">Ново писмо</a></div><div id="poshtata">${sastoyanieNaPoshtata(x)}</div>
-    <form class="lenta" role="search"><label>Търсене във всички заявки<input name="q" type="search" maxlength="100" placeholder="Номер, тема, име или имейл" value="${filtar.q}"></label><label class="kratko">Обработил<select name="sluzhitel">${izbor(x.hora, filtar.sluzhitel, 'Всички')}</select></label>${x.etiketi.length > 0 && h`<label class="kratko">Етикет<select name="etiket">${izborEtiket(x.etiketi, filtar.etiket, 'Всички')}</select></label>`}<button class="buton vtori">Търсете</button></form>
+    <form class="lenta" role="search"><label>Търсене във всички заявки<input name="q" type="search" maxlength="100" placeholder="Номер, тема, име или имейл" value="${filtar.q}"></label>${mnogoKutii && h`<label class="kratko">Кутия<select name="kutiya">${izborKutiya(x.kutii, filtar.kutiya, 'Всички')}</select></label>`}<label class="kratko">Обработил<select name="sluzhitel">${izbor(x.hora, filtar.sluzhitel, 'Всички')}</select></label>${x.etiketi.length > 0 && h`<label class="kratko">Етикет<select name="etiket">${izborEtiket(x.etiketi, filtar.etiket, 'Всички')}</select></label>`}<button class="buton vtori">Търсете</button></form>
     <div id="redove" aria-live="polite"></div>`;
   let redove = x.zayavki, oshte = x.oshte;
   const pokazhi = () => {
-    $('#redove').innerHTML = redove.length ? h`<ul class="spisak">${redove.map(red)}</ul>${oshte && h`<p class="pod"><button type="button" class="buton vtori" id="oshte">Още</button></p>`}` : h`<p>${filtar.q || filtar.sluzhitel || filtar.etiket ? 'Няма такива заявки.' : PRAZNO[pogled]}</p>`;
+    $('#redove').innerHTML = redove.length ? h`<ul class="spisak">${redove.map(red)}</ul>${oshte && h`<p class="pod"><button type="button" class="buton vtori" id="oshte">Още</button></p>`}` : h`<p>${filtar.q || filtar.sluzhitel || filtar.etiket || filtar.kutiya ? 'Няма такива заявки.' : PRAZNO[pogled]}</p>`;
     $('#oshte')?.addEventListener('click', async (e) => { e.target.disabled = true; try { const y = await zaSpisak(pogled, oshte); redove = [...redove, ...y.zayavki]; oshte = y.oshte; pokazhi(); } catch (g) { greshkata(g); } });
   };
   pokazhi();
   const f = $('.lenta');
-  f.addEventListener('submit', (e) => { e.preventDefault(); const d = new FormData(f); filtar = { q: d.get('q').trim(), sluzhitel: d.get('sluzhitel'), etiket: d.get('etiket') ?? '' }; spisak(pogled).catch(greshkata); });
+  f.addEventListener('submit', (e) => { e.preventDefault(); const d = new FormData(f); filtar = { q: d.get('q').trim(), sluzhitel: d.get('sluzhitel'), etiket: d.get('etiket') ?? '', kutiya: d.get('kutiya') ?? '' }; spisak(pogled).catch(greshkata); });
   for (const s of f.querySelectorAll('select')) s.addEventListener('change', () => f.requestSubmit());
   // Новите писма се появяват сами, без да се губи написаното в търсенето.
   nachaso(async () => {
@@ -94,7 +96,7 @@ const poleta = (x) => h`${x.shabloni.length > 0 && h`<label>Готов отго�
 /** Името на клиента, номерът и служителят се вписват веднага. Ако името не се знае, мястото му се затваря. */
 function popalni(t, { ime, nomer, sluzhitel }) {
   const poznato = ime && !ime.includes('@');
-  t = poznato ? t.replaceAll('{име}', ime) : t.replace(/,? *\{име\}/g, '');
+  t = poznato ? t.replaceAll('{име}', ime) : t.replace(/,?[ \t]*\{име\}/g, '');
   if (nomer) t = t.replaceAll('{номер}', nomer);
   return t.replaceAll('{служител}', sluzhitel);
 }
@@ -124,7 +126,7 @@ function pisane(f, n, x, za) {
   });
   $('#pregled', f).addEventListener('click', async () => {
     try { await zapazi(); } catch (g) { $('.greshka', f).textContent = g.message; return; }
-    $('#pregledat', f).innerHTML = h`<iframe class="pregled" title="Как ще изглежда писмото" sandbox="allow-same-origin" src="/api/pregled?n=${n}&t=${Date.now()}${f.chas.checked ? '&chas' : ''}"></iframe>`;
+    $('#pregledat', f).innerHTML = h`<iframe class="pregled" title="Как ще изглежда писмото" sandbox="allow-same-origin" src="/api/pregled?n=${n}&t=${Date.now()}${f.chas.checked ? '&chas' : ''}${f.ot ? `&ot=${encodeURIComponent(f.ot.value)}` : ''}"></iframe>`;
   });
   return {
     zapazi, spri: () => clearTimeout(chaka),
@@ -139,7 +141,7 @@ async function edna(n, saobshtenie = '') {
   if (moy !== otvarya) return;
   const priklyuchena = z.sastoyanie === 'priklyuchena';
   broy = z.broy; menyu('');
-  ekran.innerHTML = h`<div><p><a href="#${pogledSega}">Към „${POGLEDI[pogledSega]}“</a></p><h1>${z.tema}</h1><p>${z.nomer}, от ${chovek(z)} <span class="znak ${z.sastoyanie}">${SASTOYANIYA[z.sastoyanie]}</span>${z.srok && h` <span class="znak ${z.prosrochena ? 'prosrochena' : ''}">${z.prosrochena ? 'просрочена от' : 'отговор до'} ${koga(z.srok)}</span>`}</p></div>
+  ekran.innerHTML = h`<div><p><a href="#${pogledSega}">Към „${POGLEDI[pogledSega]}“</a></p><h1>${z.tema}</h1><p>${z.nomer}, от ${chovek(z)} до ${z.kutiya.adres} <span class="znak ${z.sastoyanie}">${SASTOYANIYA[z.sastoyanie]}</span>${z.srok && h` <span class="znak ${z.prosrochena ? 'prosrochena' : ''}">${z.prosrochena ? 'просрочена от' : 'отговор до'} ${koga(z.srok)}</span>`}</p></div>
     <p class="saobshtenie" role="status" id="izvestie">${saobshtenie || (z.pishat.length ? `${z.pishat.join(', ')} пише отговор в момента.` : '')}</p>
     <div class="zayavka"><div class="stek">
       ${z.pisma.map((p, i) => pismo(p, i === z.pisma.length - 1))}
@@ -190,11 +192,11 @@ async function edna(n, saobshtenie = '') {
 // ---- останалите екрани
 async function novo() {
   const x = await cheti('novo');
-  ekran.innerHTML = h`<div><h1>Ново писмо</h1><p>Излиза от call@buladmin.eu и получава номер на заявка. Заявката остава при Вас.</p></div><form class="karta" id="f-novo">${adresati()}<label>Тема<input name="tema" maxlength="200" required></label>${poleta(x)}<div class="butoni"><button class="buton">Изпратете</button><button type="button" class="link" id="pregled">Вижте как ще изглежда</button></div><div id="pregledat"></div></form>`;
+  ekran.innerHTML = h`<div><h1>Ново писмо</h1><p>${x.kutii.length === 1 && `Излиза от ${x.kutii[0].adres}. `}Писмото получава номер на заявка, а заявката остава при Вас.</p></div><form class="karta" id="f-novo">${x.kutii.length > 1 && h`<label>От<select name="ot">${izborKutiya(x.kutii, '')}</select></label>`}${adresati()}<label>Тема<input name="tema" maxlength="200" required></label>${poleta(x)}<div class="butoni"><button class="buton">Изпратете</button><button type="button" class="link" id="pregled">Вижте как ще изглежда</button></div><div id="pregledat"></div></form>`;
   const f = $('#f-novo'), pero = pisane(f, 0, x, { sluzhitel: x.az });
   forma(f, async (d) => {
     pero.spri();
-    const { n } = await prati('novo', { do: d.get('do'), kopie: d.get('kopie'), ...dopalnitelni(d), tema: d.get('tema'), tekst: d.get('tekst'), faylove: await pero.faylove() });
+    const { n } = await prati('novo', { ot: d.get('ot') ?? undefined, do: d.get('do'), kopie: d.get('kopie'), ...dopalnitelni(d), tema: d.get('tema'), tekst: d.get('tekst'), faylove: await pero.faylove() });
     location.hash = `z=${n}`;
   });
 }
@@ -233,38 +235,48 @@ async function izvestiyata(saobshtenie = '') {
 const PERIODI = { mesets: 'Този месец', minalmesets: 'Миналия месец', sedmitsa: 'Тази седмица', minalasedmitsa: 'Миналата седмица' };
 const vreme = (m) => (m == null ? 'няма' : m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч${m % 60 ? ` ${m % 60} мин` : ''}`);
 const otsenkaT = (x, broy) => (broy ? `${x.toFixed(1).replace('.', ',')} (${broy})` : 'няма');
-async function otchet(koy = 'mesets') {
-  const moy = ++otvarya, x = await cheti(`otchet?period=${koy}`), den = (d) => new Date(d).toLocaleDateString('bg-BG', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
+async function otchet(koy = 'mesets', kutiya = '') {
+  const moy = ++otvarya, x = await cheti(`otchet?period=${koy}&kutiya=${encodeURIComponent(kutiya)}`), den = (d) => new Date(d).toLocaleDateString('bg-BG', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' });
   if (moy !== otvarya) return;
   const chislo = (ime, t) => h`<div><dt>${ime}</dt><dd>${t}</dd></div>`;
-  pokazvat(h`<div class="glava"><div><h1>Отчет</h1><p>${den(x.ot)} – ${den(x.do)}</p></div><label>Период<select id="period">${Object.entries(PERIODI).map(([k, ime]) => h`<option value="${k}" ${k === koy ? 'selected' : ''}>${ime}</option>`)}</select></label></div>
+  pokazvat(h`<div class="glava"><div><h1>Отчет</h1><p>${den(x.ot)} – ${den(x.do)}</p></div><div class="butoni">${x.kutii.length > 1 && h`<label>Кутия<select id="kutiya">${izborKutiya(x.kutii, kutiya, 'Всички мои')}</select></label>`}<label>Период<select id="period">${Object.entries(PERIODI).map(([k, ime]) => h`<option value="${k}" ${k === koy ? 'selected' : ''}>${ime}</option>`)}</select></label></div></div>
     <dl class="chisla">${chislo('заявки от клиенти', x.ot_klienti)}${chislo('средно до първия отговор', vreme(x.parvi))}${chislo('още без отговор', x.bezOtgovor)}${x.srokChasa > 0 && chislo(`с отговор след срока от ${x.srokChasa} ч или чакащи след него`, x.kasno)}${chislo('приключени', x.priklyucheni)}${chislo('средна оценка (брой)', otsenkaT(x.otsenka, x.otsenki))}${x.ot_nas > 0 && chislo('започнати от нас', x.ot_nas)}</dl>
     <section class="karta"><h2>По служители</h2>${x.hora.length ? h`<div class="tablitsa"><table><thead><tr><th scope="col">Служител</th><th scope="col" class="ch">Изпратени писма</th><th scope="col" class="ch">Приключени</th><th scope="col" class="ch">Първи отговор, средно</th><th scope="col" class="ch">Оценка (брой)</th></tr></thead><tbody>${x.hora.map((y) => h`<tr><th scope="row">${y.ime}</th><td class="ch">${y.otgovori}</td><td class="ch">${y.priklyucheni}</td><td class="ch">${vreme(y.parvi)}</td><td class="ch">${otsenkaT(y.otsenka, y.otsenki)}</td></tr>`)}</tbody></table></div>` : h`<p>Няма работа по заявки през този период.</p>`}</section>
     <section class="karta"><h2>Какво търсят клиентите</h2>${x.etiketi.length ? h`<table><thead><tr><th scope="col">Етикет</th><th scope="col" class="ch">Заявки</th><th scope="col" class="ch">Дял</th></tr></thead><tbody>${x.etiketi.map((e) => h`<tr><th scope="row">${e.ime ?? 'без етикет'}</th><td class="ch">${e.broy}</td><td class="ch">${Math.round((e.broy / x.ot_klienti) * 100)}%</td></tr>`)}</tbody></table>` : h`<p>Няма заявки през този период.</p>`}</section>
     ${x.komentari.length > 0 && h`<section class="karta"><h2>Коментари към оценките</h2>${x.komentari.map((k) => h`<div class="red"><div><p class="napred">${k.komentar}</p><p class="s">${k.otsenka} от 5, <a href="#z=${k.n}">${k.nomer}</a>, ${koga(k.koga)}</p></div></div>`)}</section>`}
     <p class="s">Времето до отговор се брои само в работното време от „Настройки“. Автоматичните писма не се броят за отговор.</p>`);
-  $('#period').addEventListener('change', (e) => otchet(e.target.value).then(() => $('#period').focus()).catch(greshkata));
+  for (const s of ['#period', '#kutiya']) $(s)?.addEventListener('change', () => otchet($('#period').value, $('#kutiya')?.value ?? '').then(() => $(s).focus()).catch(greshkata));
 }
 const SEDMITSA = [[1, 'Понеделник'], [2, 'Вторник'], [3, 'Сряда'], [4, 'Четвъртък'], [5, 'Петък'], [6, 'Събота'], [0, 'Неделя']];
 async function nastroyki(saobshtenie = '', promenyan = null) {
   const x = await cheti('nastroyki'), e = x.etiketi.find((y) => y.n === promenyan);
   pokazvat(h`<h1>Настройки</h1><p class="saobshtenie" role="status">${saobshtenie}</p>
+    <section class="karta"><h2>Кутии</h2><p class="s">Всяка кутия е за отдел или за определени хора. Заявките и известията ѝ виждат само отметнатите. Общата поща се вижда и от всички управители, а за другите кутии и управителят трябва да е отметнат.</p>
+      ${x.kutii.map((k) => h`<details class="kutiya" data-kutiya="${k.adres}"><summary><b>${k.ime}</b> <span class="s">${k.adres}, ${!k.aktivna ? 'не се чете' : k.hora.length ? `достъп: ${k.hora.length}` : 'още никой няма достъп'}</span></summary><form class="f-kutiya"><input type="hidden" name="adres" value="${k.adres}">
+        ${k.aktivna && k.greshka && h`<p class="saobshtenie vnimanie">${neSeChete(k)}</p>`}
+        <div class="tri"><label>Име на кутията или отдела<input name="ime" maxlength="40" value="${k.ime}" required></label><label>Новите заявки възлагай на<select name="komu">${izbor(x.hora, k.komu, 'никого')}</select></label></div>
+        <fieldset><legend>Кой има достъп</legend>${x.hora.map((c) => { const vinagi = k.adres === x.kutiya && x.upraviteli.includes(c.imeyl); return h`<label class="otmetka"><input type="checkbox" name="hora" value="${c.imeyl}" ${k.hora.includes(c.imeyl) ? 'checked' : ''} ${vinagi ? 'disabled' : ''}>${chovek(c)}${vinagi && ', управител'}</label>`; })}</fieldset>
+        <fieldset><legend>Автоматични писма</legend><label class="otmetka"><input type="checkbox" name="avto" ${k.avto ? 'checked' : ''}>На нова заявка изпращай автоматичен отговор с номера</label><label class="otmetka"><input type="checkbox" name="chas" ${k.chas ? 'checked' : ''}>С бутон „Запазете час“ в него</label><label class="otmetka"><input type="checkbox" name="otsenka" ${k.otsenka ? 'checked' : ''}>Час след приключване питай клиента за оценка от 1 до 5</label></fieldset>
+        ${k.adres !== x.kutiya && h`<label class="otmetka"><input type="checkbox" name="aktivna" ${k.aktivna ? 'checked' : ''}>Чети пощата от тази кутия</label>`}
+        <p class="greshka" role="alert"></p><div class="butoni"><button class="buton">Запазете</button></div></form></details>`)}
+      <form id="f-kutiya" class="pod"><div class="tri"><label>Адрес на нова кутия<input type="email" name="adres" maxlength="254" required></label><label>Име или отдел<input name="ime" maxlength="40" required></label></div><p class="s">Кутията трябва вече да съществува в Microsoft 365 и да ѝ е дадено право с nastroyka\\poshta.ps1.</p><p class="greshka" role="alert"></p><div class="butoni"><button class="buton vtori">Добавете</button></div></form></section>
     <form class="karta" id="f-vreme"><h2>Работно време</h2><p class="s">От него зависят автоматичният отговор, срокът и часът на напомнянията. Сега: ${x.rabotim ? 'отворено' : `затворено${x.otvaryame ? `, отваряме ${x.otvaryame}` : ''}`}</p>
       ${SEDMITSA.map(([d, ime]) => { const c = x.vreme.grafik[d]; return h`<div class="den"><label class="otmetka"><input type="checkbox" name="den${d}" ${c ? 'checked' : ''}>${ime}</label><input type="time" name="ot${d}" aria-label="${ime}, от" value="${c?.[0] ?? '09:00'}"><input type="time" name="do${d}" aria-label="${ime}, до" value="${c?.[1] ?? '18:00'}"></div>`; })}
       <label class="otmetka"><input type="checkbox" name="praznitsi" ${x.vreme.praznitsi ? 'checked' : ''}>На официалните празници не работим</label>
       <label>Други почивни дни<small>По една дата на ред, например 2027-08-16.</small><textarea name="pochivni">${x.vreme.pochivni.join('\n')}</textarea></label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton">Запазете</button></div></form>
-    <form class="karta" id="f-potvarzhdenie"><h2>Автоматичен отговор</h2><label class="otmetka"><input type="checkbox" name="da" ${x.potvarzhdenie ? 'checked' : ''}>На всяка нова заявка изпращай автоматичен отговор с номера</label><p class="s">Не отива на бюлетини, автоматични писма и колеги. Бутонът „Запазете час“ е винаги в него. {номер} става номерът на заявката, а {отваряме} денят и часът, в който отваряме.</p>
+    <form class="karta" id="f-potvarzhdenie"><h2>Автоматичен отговор</h2><p class="s">За кои кутии тръгва, се избира от „Кутии“. Не отива на бюлетини, автоматични писма и колеги. {номер} става номерът на заявката, а {отваряме} денят и часът, в който отваряме.</p>
       <label>В работно време<textarea name="raboten" maxlength="5000" required>${x.tekstove.raboten}</textarea></label><label>Извън работно време<textarea name="pochiven" maxlength="5000" required>${x.tekstove.pochiven}</textarea></label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton">Запазете</button></div></form>
-    <form class="karta" id="f-srok"><h2>Срок и оценка</h2><label class="kratko">Срок за отговор, в работни часове<small>След него заявката е просрочена и управителите получават известие. 0 значи без срок.</small><input type="number" name="srokChasa" min="0" max="200" step="1" value="${x.srokChasa}" required></label>
-      <label class="otmetka"><input type="checkbox" name="otsenka" ${x.otsenka ? 'checked' : ''}>Час след приключване питай клиента за оценка от 1 до 5</label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton">Запазете</button></div></form>
+    <form class="karta" id="f-srok"><h2>Срок</h2><label class="kratko">Срок за отговор, в работни часове<small>След него заявката е просрочена и управителите получават известие. 0 значи без срок.</small><input type="number" name="srokChasa" min="0" max="200" step="1" value="${x.srokChasa}" required></label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton">Запазете</button></div></form>
     <section class="karta"><h2>Етикети по услуга</h2><p class="s">Новата заявка получава първия етикет, чиято дума се среща в темата или в началото на писмото. Служителят може да го смени.</p>
       ${x.etiketi.map((y) => h`<div class="red"><div><p><b>${y.ime}</b></p><p class="s">${y.dumi || 'без думи, слага се на ръка'}${y.komu && `; възлага се на ${x.hora.find((c) => c.imeyl === y.komu)?.ime ?? `${y.komu} (без достъп)`}`}</p></div><div class="butoni"><button type="button" class="link" data-promeni="${y.n}" aria-label="Променете ${y.ime}">Променете</button><button type="button" class="link" data-iztriy="${y.n}" aria-label="Изтрийте ${y.ime}">Изтрийте</button></div></div>`)}
       <form id="f-etiket" class="pod"><div class="tri"><label>${e ? 'Име' : 'Нов етикет'}<input name="ime" maxlength="60" value="${e?.ime ?? ''}" required></label><label>Възлагай на<select name="komu">${izbor(x.hora, e?.komu, 'никого')}</select></label></div><label>Думи<small>Със запетая. Стига и началото: „наслед“ хваща „наследство“ и „наследници“.</small><input name="dumi" value="${e?.dumi ?? ''}"></label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton vtori">${e ? 'Запазете' : 'Добавете'}</button></div></form></section>
-    <section class="karta"><h2>Служители с достъп</h2><p class="s">Влизат с профила си в БУЛАДМИН и виждат цялата поща на ${x.kutiya}. Управители: ${x.upraviteli.join(', ')}. Те се сменят в настройките на сървъра.</p>${x.ekip.map((y) => h`<div class="red"><p>${y.ime ? `${y.ime}, ${y.imeyl}` : y.imeyl}${!y.ime && h`<br><span class="s">още няма подпис</span>`}</p><button type="button" class="link" data-izvadi="${y.imeyl}">Махнете</button></div>`)}<form id="f-ekip" class="pod"><label>Имейл на служител<input type="email" name="imeyl" maxlength="254" required></label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton vtori">Добавете</button></div></form></section>`);
+    <section class="karta"><h2>Служители с достъп</h2><p class="s">Влизат с профила си в БУЛАДМИН. Новият служител вижда ${x.kutiya}, а останалите кутии се дават от „Кутии“. Управители: ${x.upraviteli.join(', ')}. Те се сменят в настройките на сървъра.</p>${x.ekip.map((y) => h`<div class="red"><p>${y.ime ? `${y.ime}, ${y.imeyl}` : y.imeyl}${!y.ime && h`<br><span class="s">още няма подпис</span>`}</p><button type="button" class="link" data-izvadi="${y.imeyl}">Махнете</button></div>`)}<form id="f-ekip" class="pod"><label>Имейл на служител<input type="email" name="imeyl" maxlength="254" required></label><p class="greshka" role="alert"></p><div class="butoni"><button class="buton vtori">Добавете</button></div></form></section>`);
   const zapazi = async (telo) => { await prati('nastroyki', telo); await nastroyki('Запазено.'); scrollTo(0, 0); };
+  for (const f of ekran.querySelectorAll('.f-kutiya')) forma(f, async (d) => { await prati('kutii', { adres: d.get('adres'), ime: d.get('ime'), komu: d.get('komu'), hora: d.getAll('hora'), avto: d.has('avto'), chas: d.has('chas'), otsenka: d.has('otsenka'), aktivna: d.has('aktivna') }); await nastroyki(`Кутията „${d.get('ime')}“ е запазена.`); scrollTo(0, 0); });
+  forma($('#f-kutiya'), async (d) => { await prati('kutii', Object.fromEntries(d)); await nastroyki('Кутията е добавена. Отворете я и дайте достъп.'); scrollTo(0, 0); });
   forma($('#f-vreme'), (d) => zapazi({ vreme: { grafik: [0, 1, 2, 3, 4, 5, 6].map((i) => (d.has(`den${i}`) ? [d.get(`ot${i}`), d.get(`do${i}`)] : null)), praznitsi: d.has('praznitsi'), pochivni: d.get('pochivni').split(/[\s,;]+/).filter(Boolean) } }));
-  forma($('#f-potvarzhdenie'), (d) => zapazi({ potvarzhdenie: d.has('da'), tekstove: { raboten: d.get('raboten'), pochiven: d.get('pochiven') } }));
-  forma($('#f-srok'), (d) => zapazi({ srokChasa: Number(d.get('srokChasa')), otsenka: d.has('otsenka') }));
+  forma($('#f-potvarzhdenie'), (d) => zapazi({ tekstove: { raboten: d.get('raboten'), pochiven: d.get('pochiven') } }));
+  forma($('#f-srok'), (d) => zapazi({ srokChasa: Number(d.get('srokChasa')) }));
   forma($('#f-etiket'), async (d) => { await prati('etiketi', { n: e?.n, ...Object.fromEntries(d) }); await nastroyki('Етикетът е записан.'); $('#f-etiket').scrollIntoView({ block: 'center' }); });
   for (const b of ekran.querySelectorAll('[data-promeni]')) b.addEventListener('click', () => nastroyki('', Number(b.dataset.promeni)).then(() => { const f = $('#f-etiket'); f.scrollIntoView({ block: 'center' }); f.ime.focus({ preventScroll: true }); }).catch(greshkata));
   for (const b of ekran.querySelectorAll('[data-iztriy]')) b.addEventListener('click', () => { if (confirm('Да изтрием ли етикета? Заявките с него остават без етикет.')) prati('etiketi/iztriy', { n: Number(b.dataset.iztriy) }).then(() => nastroyki('Етикетът е изтрит.')).catch(greshkata); });
@@ -281,7 +293,7 @@ async function pokazhi() {
   try {
     if (n) { menyu(''); await edna(n); } else if (Object.hasOwn(EKRANI, kade)) { menyu(kade); await EKRANI[kade](); } else {
       const nov = Object.hasOwn(POGLEDI, kade) ? kade : 'novi';
-      if (nov !== pogledSega) filtar = { q: '', sluzhitel: '', etiket: '' };
+      if (nov !== pogledSega) filtar = { q: '', sluzhitel: '', etiket: '', kutiya: filtar.kutiya };
       pogledSega = nov; menyu(nov); await spisak(nov);
     }
     ekran.focus({ preventScroll: true }); scrollTo(0, 0);

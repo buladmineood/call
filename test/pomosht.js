@@ -32,21 +32,22 @@ export async function kutiya() {
   Object.assign(env, { SP_TENANT: 'org', SP_KLIENT: 'klient', SP_SERTIFIKAT: 'x', SP_KLYUCH: btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('pkcs8', k.privateKey)))) });
   const s = { pisma: new Map(), zayavki: [], kodove: [], kachvane: [], greshka: () => null, sled: Date.now() - 600_000 };
   s.vlez = (x = {}) => {
-    const i = ++broyach, m = { id: `v${i}=`, papka: 'inbox', nomer: i, conversationId: `r${i}`, subject: 'Въпрос', from: adres('klient@example.com', 'Клиент'), sender: adres('klient@example.com'), toRecipients: [adres(KUTIYA)], ccRecipients: [], replyTo: [], receivedDateTime: new Date(s.sled += 1000).toISOString(), sentDateTime: new Date(s.sled).toISOString(), bodyPreview: 'Здравейте', body: { contentType: 'html', content: '<p>Здравейте</p>' }, hasAttachments: false, isDraft: false, categories: [], internetMessageHeaders: [], faylove: [], ...x };
+    const i = ++broyach, m = { id: `v${i}=`, papka: 'inbox', nomer: i, kutiya: KUTIYA, conversationId: `r${i}`, subject: 'Въпрос', from: adres('klient@example.com', 'Клиент'), sender: adres('klient@example.com'), toRecipients: [adres(KUTIYA)], ccRecipients: [], replyTo: [], receivedDateTime: new Date(s.sled += 1000).toISOString(), sentDateTime: new Date(s.sled).toISOString(), bodyPreview: 'Здравейте', body: { contentType: 'html', content: '<p>Здравейте</p>' }, hasAttachments: false, isDraft: false, categories: [], internetMessageHeaders: [], faylove: [], ...x };
     s.pisma.set(m.id, m); return m;
   };
   s.poslednoto = () => [...s.pisma.values()].filter((m) => m.papka === 'sentitems').at(-1);
   const otgovori = (metod, u, telo, init) => {
     const c = u.pathname.split('/').map(decodeURIComponent), papka = /mailFolders\/(\w+)\/messages\/delta/.exec(u.pathname)?.[1];
     if (papka) {
-      const ot = Number(u.searchParams.get('sled') ?? 0), novi = [...s.pisma.values()].filter((m) => m.papka === papka && m.nomer > ot);
-      return Response.json({ value: novi, '@odata.deltaLink': `https://graph.microsoft.com/v1.0/users/x/mailFolders/${papka}/messages/delta?sled=${broyach}` });
+      const ot = Number(u.searchParams.get('sled') ?? 0), novi = [...s.pisma.values()].filter((m) => m.papka === papka && m.kutiya === c[3] && m.nomer > ot);
+      return Response.json({ value: novi, '@odata.deltaLink': `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(c[3])}/mailFolders/${papka}/messages/delta?sled=${broyach}` });
     }
     if (u.pathname.endsWith('/sendMail')) { s.kodove.push(telo); return new Response(null, { status: 202 }); }
     const id = c[5], m = s.pisma.get(id), nova = (x) => { const i = ++broyach, d = { ...s.vlez({ id: `ch${i}=`, conversationId: `n${i}`, from: adres(KUTIYA), sender: adres(KUTIYA), ...x }), papka: 'drafts', isDraft: true }; s.pisma.set(d.id, d); return Response.json(d, { status: 201 }); };
-    if (metod === 'POST' && !id) return nova(telo);
+    if (metod === 'POST' && !id) return nova({ ...telo, kutiya: c[3] });
+    if (m && m.kutiya !== c[3]) return Response.json({ error: { code: 'ErrorItemNotFound' } }, { status: 404 });
     if (!m) return Response.json({ error: { code: 'ErrorItemNotFound' } }, { status: 404 });
-    if (c[6] === 'createReply') return nova({ conversationId: m.conversationId, body: { contentType: 'html', content: `<html><head></head><body lang="bg"><hr>ЦИТАТ ${m.body.content}</body></html>` } });
+    if (c[6] === 'createReply') return nova({ kutiya: m.kutiya, conversationId: m.conversationId, body: { contentType: 'html', content: `<html><head></head><body lang="bg"><hr>ЦИТАТ ${m.body.content}</body></html>` } });
     if (c[6] === 'send') { Object.assign(m, { papka: 'sentitems', isDraft: false, nomer: ++broyach, sentDateTime: new Date(s.sled += 1000).toISOString() }); return s.sledSend?.() ?? new Response(null, { status: 202 }); }
     if (c[6] === 'attachments') {
       if (c[7] === 'createUploadSession') return Response.json({ uploadUrl: 'https://outlook.office.com/kachi' });

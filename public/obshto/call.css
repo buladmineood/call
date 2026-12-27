@@ -161,6 +161,10 @@ body.admin { flex-direction: row; }
 .chisla > div { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; display: flex; flex-direction: column-reverse; justify-content: flex-end; }
 .chisla dt { font-size: 15px; color: var(--ink-2); }
 .chisla dd { margin: 0; font-size: 28px; font-weight: 650; line-height: 1.25; }
+.kutiya { border-top: 1px solid var(--line); padding: 14px 0; }
+.kutiya > summary { cursor: pointer; overflow-wrap: anywhere; }
+.kutiya > form { padding: 16px 0 6px; }
+.kutiya fieldset .otmetka { padding: 4px 0; overflow-wrap: anywhere; }
 .tablitsa { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 10px 12px 10px 0; border-top: 1px solid var(--line); vertical-align: top; }

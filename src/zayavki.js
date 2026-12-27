@@ -56,6 +56,8 @@ export class Zayavki extends DurableObject {
       CREATE TABLE IF NOT EXISTS napomnyaniya (zayavka INTEGER NOT NULL, imeyl TEXT NOT NULL, koga INTEGER NOT NULL, PRIMARY KEY (zayavka, imeyl));
       CREATE TABLE IF NOT EXISTS ustroystva (endpoint TEXT PRIMARY KEY, imeyl TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS izvestiya (n INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT, imeyl TEXT NOT NULL, danni TEXT NOT NULL, opit INTEGER NOT NULL DEFAULT 0, sled INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS kutii (adres TEXT PRIMARY KEY, ime TEXT NOT NULL, aktivna INTEGER NOT NULL DEFAULT 1, komu TEXT, avto INTEGER, chas INTEGER NOT NULL DEFAULT 1, otsenka INTEGER);
+      CREATE TABLE IF NOT EXISTS dostap (kutiya TEXT NOT NULL, imeyl TEXT NOT NULL, PRIMARY KEY (kutiya, imeyl));
       CREATE TABLE IF NOT EXISTS otsenki (zayavka INTEGER PRIMARY KEY, otsenka INTEGER NOT NULL, komentar TEXT NOT NULL DEFAULT '', koga INTEGER NOT NULL, koy TEXT, imeyl TEXT);
     `);
     // Добавеното след първото пускане. Базата в Cloudflare вече съществува, затова колоните се дописват.
@@ -65,14 +67,16 @@ export class Zayavki extends DurableObject {
     this.#kolona('zayavki', 'etiket', 'INTEGER');
     this.#kolona('zayavki', 'pitana', 'TEXT'); // отпечатък на ключа за оценка
     this.#kolona('zayavki', 'pitanaKoga', 'INTEGER');
+    this.#kolona('zayavki', 'kutiya', `TEXT NOT NULL DEFAULT '${env.KUTIYA}'`);
     this.#kolona('pisma', 'skrito', "TEXT NOT NULL DEFAULT '[]'");
     this.#kolona('pisma', 'koyImeyl', 'TEXT');
     this.graf = env.PRIMER ? new PrimernaPoshta(env) : new Graph(env);
-    this.kutiya = `/users/${encodeURIComponent(env.KUTIYA)}`;
     this.aktivno = 0; // кога за последно някой е гледал списъка
     this.chete = null;
     this.novini = [];
-    if (this.#nastroyka('versiya') !== 2) this.#podgotvi();
+    const versiya = this.#nastroyka('versiya') ?? 0;
+    if (versiya < 2) this.#podgotvi();
+    if (versiya < 3) this.#podgotviKutiite();
   }
   #kolona(tablitsa, ime, vid) { if (!this.#vsichki(`PRAGMA table_info(${tablitsa})`).some((k) => k.name === ime)) this.sql.exec(`ALTER TABLE ${tablitsa} ADD COLUMN ${ime} ${vid}`); }
   /** Еднократно за заявките отпреди сроковете: смята ги, без да праща известие за старите. */
@@ -83,6 +87,32 @@ export class Zayavki extends DurableObject {
     this.sql.exec("DELETE FROM nastroyki WHERE ime = 'delta_sentitems'"); // белегът помни старите полета, без скритото копие
     this.#zapazi('versiya', 2);
   }
+
+  /** Еднократно: дотогава кутията беше само една и я виждаше целият екип. Новите се виждат чак когато управителят даде достъп. */
+  #podgotviKutiite() {
+    const K = this.env.KUTIYA, domeyn = K.split('@')[1], stari = ['nachalo', 'procheteno', 'greshka', 'delta_inbox', 'delta_sentitems', 'potvarzhdenie', 'otsenka'];
+    const x = Object.fromEntries(stari.map((i) => [i, this.#nastroyka(i)]));
+    for (const [adres, ime, avto, chas, otsenka] of [[K, 'Обща поща', x.potvarzhdenie, 1, x.otsenka], [`dpo@${domeyn}`, 'ДЛЗД', null, 0, null], [`booking@${domeyn}`, 'Резервации', null, 1, null]]) this.sql.exec('INSERT OR IGNORE INTO kutii (adres, ime, avto, chas, otsenka) VALUES (?, ?, ?, ?, ?)', adres, ime, avto, chas, otsenka);
+    this.sql.exec('INSERT OR IGNORE INTO dostap SELECT ?, imeyl FROM ekip WHERE dostap = 1', K);
+    if (x.nachalo) this.#zapazi(`poshta|${K}`, { nachalo: x.nachalo, procheteno: x.procheteno, greshka: x.greshka, inbox: x.delta_inbox, sentitems: x.delta_sentitems });
+    for (const i of stari) this.sql.exec('DELETE FROM nastroyki WHERE ime = ?', i);
+    this.#zapazi('versiya', 3);
+  }
+
+  // ---- кутии и кой ги вижда
+  #kutii() { return this.#vsichki('SELECT * FROM kutii ORDER BY adres != ?, ime', this.env.KUTIYA); }
+  #kutiyaNa(n) { return this.#edin('SELECT k.* FROM zayavki z JOIN kutii k ON k.adres = z.kutiya WHERE z.n = ?', n); }
+  #pat(kutiya) { return `/users/${encodeURIComponent(kutiya)}`; }
+  /** Общата поща се вижда от всеки управител. За останалите кутии и на управителя му трябва изрично даден достъп. */
+  #kutiiNa(imeyl) {
+    if (!this.#eEkip(imeyl)) return [];
+    const r = this.#vsichki('SELECT kutiya FROM dostap WHERE imeyl = ?', imeyl).map((d) => d.kutiya);
+    return this.#upraviteli().includes(imeyl) && !r.includes(this.env.KUTIYA) ? [this.env.KUTIYA, ...r] : r;
+  }
+  #vizhda(imeyl, kutiya) { return this.#kutiiNa(imeyl).includes(kutiya); }
+  /** Заявката, ако човекът има достъп до кутията ѝ. Без достъп отговорът е същият като за несъществуваща. */
+  #zayavkaZa(az, n) { const z = this.#edin('SELECT * FROM zayavki WHERE n = ?', Number(n) || 0); return z && (az.vsichko || this.#vizhda(az.imeyl, z.kutiya)) ? z : null; }
+  #pismoZa(az, n) { const p = this.#edin('SELECT p.id, z.kutiya FROM pisma p JOIN zayavki z ON z.n = p.zayavka WHERE p.n = ?', Number(n) || 0); return p && this.#vizhda(az.imeyl, p.kutiya) ? `${this.#pat(p.kutiya)}/messages/${encodeURIComponent(p.id)}` : null; }
 
   // ---- дребни
   #edin(q, ...a) { return this.sql.exec(q, ...a).toArray()[0] ?? null; }
@@ -142,7 +172,7 @@ export class Zayavki extends DurableObject {
     const kod = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0'), h = await hash(t);
     this.sql.exec('UPDATE sesii SET kod = ?, kodDo = ?, opiti = 0 WHERE hash = ?', await hash(h + kod), Date.now() + 10 * MIN, h);
     try {
-      await this.graf.zayavka('POST', `${this.kutiya}/sendMail`, { message: { subject: 'Код за вход в call.buladmin.eu', body: { contentType: 'HTML', content: pisma.kodZaVhod(kod) }, toRecipients: [kato(imeyl)] }, saveToSentItems: false });
+      await this.graf.zayavka('POST', `${this.#pat(this.env.KUTIYA)}/sendMail`, { message: { subject: 'Код за вход в call.buladmin.eu', body: { contentType: 'HTML', content: pisma.kodZaVhod(kod) }, toRecipients: [kato(imeyl)] }, saveToSentItems: false });
     } catch (g) { console.error('Код за вход:', g?.message); return otkaz(502, 'Писмото с кода не тръгна. Опитайте пак.'); }
     return { ok: true };
   }
@@ -159,30 +189,32 @@ export class Zayavki extends DurableObject {
   /** Чете новото в „Входящи“ и „Изпратени“. Едновременните извиквания чакат едно и също четене. */
   sinhronizirai() { return (this.chete ??= this.#procheti().finally(() => { this.chete = null; })); }
   async #procheti() {
+    // Всяка кутия се чете сама: ако за една няма права, другите продължават.
+    await Promise.all(this.#kutii().filter((k) => k.aktivna).map((k) => this.#prochetiKutiya(k.adres)));
+    this.#zapazi('opit', Date.now());
+  }
+  async #prochetiKutiya(kutiya) {
+    const belezhnik = `poshta|${kutiya}`, zapishi = (x) => this.#zapazi(belezhnik, { ...this.#nastroyka(belezhnik), ...x });
     try {
+      if (!this.#nastroyka(belezhnik)?.nachalo) zapishi({ nachalo: Date.now() - NAZAD_DNI * DEN });
       const novi = [];
-      for (const [papka, vhod] of [['inbox', true], ['sentitems', false]]) novi.push({ ...(await this.#novoto(papka)), papka, vhod });
+      for (const [papka, vhod] of [['inbox', true], ['sentitems', false]]) novi.push({ ...(await this.#novoto(kutiya, papka, this.#nastroyka(belezhnik))), papka, vhod });
       // По реда на часа: така отговор от Outlook затваря писмото преди него, а не обратното.
       const vsichki = novi.flatMap(({ redove, vhod }) => redove.map((m) => ({ m, vhod, koga: Date.parse(vhod ? m.receivedDateTime : m.sentDateTime) || Date.now() }))).sort((a, b) => a.koga - b.koga);
       this.ctx.storage.transactionSync(() => {
         this.novini = [];
-        for (const { m, vhod, koga } of vsichki) { if (vhod) this.#vhodyashto(m, koga); else this.#izhodyashto(m, koga); }
-        for (const { papka, sled } of novi) this.#zapazi(`delta_${papka}`, sled);
+        for (const { m, vhod, koga } of vsichki) { if (vhod) this.#vhodyashto(m, koga, kutiya); else this.#izhodyashto(m, koga, kutiya); }
         this.#izvestiZaNovite();
-        this.#zapazi('procheteno', Date.now()); this.#zapazi('greshka', null);
+        zapishi({ ...Object.fromEntries(novi.map(({ papka, sled }) => [papka, sled])), procheteno: Date.now(), greshka: null });
       });
     } catch (g) {
-      console.error('Четене на кутията:', g?.message);
-      this.#zapazi('greshka', { koga: Date.now(), kod: g?.status ?? 0 });
+      console.error(`Четене на ${kutiya}:`, g?.message);
+      zapishi({ greshka: { koga: Date.now(), kod: g?.status ?? 0 } });
     }
   }
-  async #novoto(papka) {
-    if (!this.#nastroyka('nachalo')) this.#zapazi('nachalo', Date.now() - NAZAD_DNI * DEN);
-    const otNachalo = () => {
-      const ot = Math.max(this.#nastroyka('nachalo'), (this.#nastroyka('procheteno') ?? 0) - DEN);
-      return `${this.kutiya}/mailFolders/${papka}/messages/delta?changeType=created&$select=${POLETA}&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(ot).toISOString().slice(0, 19)}Z`)}`;
-    };
-    const zapazen = this.#nastroyka(`delta_${papka}`), redove = [];
+  async #novoto(kutiya, papka, s) {
+    const otNachalo = () => `${this.#pat(kutiya)}/mailFolders/${papka}/messages/delta?changeType=created&$select=${POLETA}&$filter=${encodeURIComponent(`receivedDateTime ge ${new Date(Math.max(s.nachalo, (s.procheteno ?? 0) - DEN)).toISOString().slice(0, 19)}Z`)}`;
+    const zapazen = s[papka], redove = [];
     let pat = zapazen ?? otNachalo(), nanovo = !zapazen;
     for (;;) {
       let x;
@@ -198,35 +230,35 @@ export class Zayavki extends DurableObject {
     }
   }
   /** Заявката на писмото. Номерът в темата важи само за човек, който вече участва в нея: иначе всеки би се вмъкнал в чужда заявка. */
-  #kamZayavka(m, drugi) {
-    const poRazgovor = m.conversationId && this.#edin('SELECT zayavka FROM pisma WHERE razgovor = ? ORDER BY n DESC LIMIT 1', m.conversationId);
+  #kamZayavka(m, drugi, kutiya) {
+    const poRazgovor = m.conversationId && this.#edin('SELECT p.zayavka FROM pisma p JOIN zayavki z ON z.n = p.zayavka WHERE p.razgovor = ? AND z.kutiya = ? ORDER BY p.n DESC LIMIT 1', m.conversationId, kutiya);
     if (poRazgovor) return poRazgovor.zayavka;
     for (const [, nomer] of String(m.subject ?? '').matchAll(pisma.NOMER_V_TEMA)) {
       const n = Number(nomer) - 1000;
-      if (this.#uchastnitsi(n).some((u) => drugi.includes(u))) return n;
+      if (this.#edin('SELECT kutiya FROM zayavki WHERE n = ?', n)?.kutiya === kutiya && this.#uchastnitsi(n, kutiya).some((u) => drugi.includes(u))) return n;
     }
     return null;
   }
-  #uchastnitsi(n) {
+  #uchastnitsi(n, kutiya) {
     const u = this.#vsichki('SELECT ot, do, kopie, skrito, otgovorNa FROM pisma WHERE zayavka = ?', n).flatMap((p) => [p.ot, ...['do', 'kopie', 'skrito', 'otgovorNa'].flatMap((k) => JSON.parse(p[k]).map((x) => x.imeyl))]);
-    return [...new Set(u)].filter((x) => x && x !== this.env.KUTIYA);
+    return [...new Set(u)].filter((x) => x && x !== kutiya);
   }
   #vpishi(m, zayavka, { vhod, koga, koy, koyImeyl }) {
     const ot = chovek(m.from ?? m.sender);
     this.sql.exec('INSERT INTO pisma (id, zayavka, razgovor, vhod, ot, otIme, do, kopie, otgovorNa, tema, otkas, koga, koy, faylove, skrito, koyImeyl) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       m.id, zayavka, m.conversationId ?? '', vhod ? 1 : 0, ot.imeyl, ot.ime, JSON.stringify(hora(m.toRecipients)), JSON.stringify(hora(m.ccRecipients)), JSON.stringify(hora(m.replyTo)), edinRed(m.subject, 300), edinRed(m.bodyPreview, 255), koga, koy ?? null, m.hasAttachments ? 1 : 0, JSON.stringify(hora(m.bccRecipients)), koyImeyl || null);
   }
-  #novaZayavka({ tema, imeyl, ime, sastoyanie, poel = null, koga }) {
+  #novaZayavka({ kutiya, tema, imeyl, ime, sastoyanie, poel = null, koga }) {
     const chista = edinRed(String(tema ?? '').replace(pisma.NOMER_V_TEMA, ''), 300) || 'Без тема';
-    const { n } = this.#edin('INSERT INTO zayavki (tema, imeyl, ime, sastoyanie, poel, sazdadena, posledno, tarsi) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING n', chista, imeyl, ime, sastoyanie, poel, koga, koga, '');
+    const { n } = this.#edin('INSERT INTO zayavki (tema, imeyl, ime, sastoyanie, poel, sazdadena, posledno, tarsi, kutiya) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n', chista, imeyl, ime, sastoyanie, poel, koga, koga, '', kutiya);
     this.sql.exec('UPDATE zayavki SET tarsi = ? WHERE n = ?', `${nomerNa(n)} ${chista} ${ime} ${imeyl}`.toLowerCase(), n);
     return n;
   }
   #poznato(id) { return Boolean(this.#edin('SELECT 1 AS x FROM pisma WHERE id = ?', id)); }
-  #vhodyashto(m, koga) {
+  #vhodyashto(m, koga, kutiya) {
     if (this.#poznato(m.id)) return;
     const ot = chovek(m.from ?? m.sender);
-    let n = this.#kamZayavka(m, [ot.imeyl]);
+    let n = this.#kamZayavka(m, [ot.imeyl], kutiya);
     const z = n && this.#edin('SELECT * FROM zayavki WHERE n = ?', n);
     if (z) {
       const sastoyanie = z.poel ? 'raboti' : 'nova';
@@ -236,35 +268,35 @@ export class Zayavki extends DurableObject {
       this.sql.exec('DELETE FROM napomnyaniya WHERE zayavka = ?', n); // клиентът писа, няма за какво да се напомня
       this.novini.push({ n, komu: z.poel });
     } else {
-      n = this.#novaZayavka({ tema: m.subject, ...ot, ime: ot.ime || ot.imeyl, sastoyanie: 'nova', koga });
+      n = this.#novaZayavka({ kutiya, tema: m.subject, ...ot, ime: ot.ime || ot.imeyl, sastoyanie: 'nova', koga });
       this.sql.exec('UPDATE zayavki SET neprochetena = 1 WHERE n = ?', n);
       this.novini.push({ n, nova: true, komu: this.#slozhiEtiket(n, `${m.subject ?? ''} ${m.bodyPreview ?? ''}`) });
-      const ot_ = this.#nastroyka('potvarzhdenie');
+      const ot_ = this.#kutiyaNa(n)?.avto;
       if (ot_ && koga >= ot_) this.#nov('potvarzhdenie', n);
     }
     this.#vpishi(m, n, { vhod: true, koga });
     this.#smetniSrok(n);
   }
-  /** Първият етикет, чиято дума започва дума от писмото. Връща на кого е възложена заявката заради него. */
+  /** Първият етикет, чиято дума започва дума от писмото. Връща на кого е възложена заявката: заради етикета, а иначе заради кутията. */
   #slozhiEtiket(n, t) {
     const e = this.#vsichki('SELECT * FROM etiketi ORDER BY n').find(({ dumi }) => dumi && new RegExp(`(^|[^\\p{L}\\p{N}])(${dumi.split(', ').map((d) => d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'iu').test(t));
-    if (!e) return null;
-    this.sql.exec('UPDATE zayavki SET etiket = ? WHERE n = ?', e.n, n);
-    if (!e.komu || !this.#eEkip(e.komu)) return null;
-    this.sql.exec("UPDATE zayavki SET poel = ?, sastoyanie = 'raboti' WHERE n = ?", e.komu, n);
-    this.#otbelezhi(n, { ime: 'Системата' }, 'poe', `Възложена на ${this.#imeNa(e.komu)} заради етикета „${e.ime}“`);
+    if (e) this.sql.exec('UPDATE zayavki SET etiket = ? WHERE n = ?', e.n, n);
+    const k = this.#kutiyaNa(n), [komu, zashto] = [[e?.komu, `заради етикета „${e?.ime}“`], [k?.komu, `заради кутията „${k?.ime}“`]].find(([m]) => m && this.#vizhda(m, k.adres)) ?? [];
+    if (!komu) return null;
+    this.sql.exec("UPDATE zayavki SET poel = ?, sastoyanie = 'raboti' WHERE n = ?", komu, n);
+    this.#otbelezhi(n, { ime: 'Системата' }, 'poe', `Възложена на ${this.#imeNa(komu)} ${zashto}`);
     this.#otmeti(n);
-    return e.komu;
+    return komu;
   }
   #dobaviZaTarsene(n, x) { this.sql.exec('UPDATE zayavki SET tarsi = tarsi || ? WHERE n = ? AND instr(tarsi, ?) = 0', ` ${x.toLowerCase()}`, n, x.toLowerCase()); }
   /** Писмо от „Изпратени“: или наше, чийто отговор от Microsoft не е дошъл, или пратено направо от Outlook. */
-  #izhodyashto(m, koga) {
+  #izhodyashto(m, koga, kutiya) {
     const nashe = this.#edin('SELECT danni FROM prashtani WHERE id = ?', m.id);
     if (nashe) return this.#izprateno(m.id, { ...JSON.parse(nashe.danni), pismo: m, koga });
     if (this.#poznato(m.id)) return void this.sql.exec('UPDATE pisma SET razgovor = ? WHERE id = ?', m.conversationId ?? '', m.id);
-    const n = this.#kamZayavka(m, [...hora(m.toRecipients), ...hora(m.ccRecipients)].map((x) => x.imeyl));
+    const n = this.#kamZayavka(m, [...hora(m.toRecipients), ...hora(m.ccRecipients)].map((x) => x.imeyl), kutiya);
     if (!n || !this.#edin('SELECT 1 AS x FROM zayavki WHERE n = ?', n)) return;
-    const praten = chovek(m.sender), ime = praten.imeyl && praten.imeyl !== this.env.KUTIYA ? praten.ime || praten.imeyl : 'Outlook';
+    const praten = chovek(m.sender), ime = praten.imeyl && praten.imeyl !== kutiya ? praten.ime || praten.imeyl : 'Outlook';
     this.#vpishi(m, n, { vhod: false, koga, koy: ime, koyImeyl: praten.imeyl });
     this.#sledOtgovor(n, { ime, imeyl: praten.imeyl }, koga, 'Отговори от Outlook');
   }
@@ -291,14 +323,15 @@ export class Zayavki extends DurableObject {
   /** Чернова в кутията, файловете към нея, изпращане. Копието остава в „Изпратени“. */
   async #izprati({ zayavka, koy, osnova, tema, do_, kopie, skrito = [], tekst: otkas = '', novo, faylove = [], avtomatichno }) {
     const poluchateli = { toRecipients: do_.map(kato), ccRecipients: kopie.map(kato), bccRecipients: skrito.map(kato) };
+    const { kutiya } = this.#edin('SELECT kutiya FROM zayavki WHERE n = ?', zayavka), ottuk = `${this.#pat(kutiya)}/messages`;
     let ch = null;
-    if (osnova) try { ch = await this.graf.zayavka('POST', `${this.kutiya}/messages/${encodeURIComponent(osnova)}/createReply`, {}); } catch (g) { if (g.status !== 404) throw g; } // изтрито от кутията: тръгва като ново
+    if (osnova) try { ch = await this.graf.zayavka('POST', `${ottuk}/${encodeURIComponent(osnova)}/createReply`, {}); } catch (g) { if (g.status !== 404) throw g; } // изтрито от кутията: тръгва като ново
     const body = { contentType: 'HTML', content: pisma.sTsitat(novo, ch?.body?.content) };
     const pismo = ch
-      ? await this.graf.zayavka('PATCH', `${this.kutiya}/messages/${encodeURIComponent(ch.id)}`, { subject: tema, body, ...poluchateli })
-      : await this.graf.zayavka('POST', `${this.kutiya}/messages`, { subject: tema, body, ...poluchateli, ...(avtomatichno && { internetMessageHeaders: [{ name: 'X-Auto-Response-Suppress', value: 'All' }] }) });
-    const id = pismo.id, pat = `${this.kutiya}/messages/${encodeURIComponent(id)}`;
-    const opisanie = { id, conversationId: pismo.conversationId, subject: tema, from: { emailAddress: { address: this.env.KUTIYA, name: 'БУЛАДМИН' } }, ...poluchateli, bodyPreview: otkas, hasAttachments: faylove.length > 0 };
+      ? await this.graf.zayavka('PATCH', `${ottuk}/${encodeURIComponent(ch.id)}`, { subject: tema, body, ...poluchateli })
+      : await this.graf.zayavka('POST', ottuk, { subject: tema, body, ...poluchateli, ...(avtomatichno && { internetMessageHeaders: [{ name: 'X-Auto-Response-Suppress', value: 'All' }] }) });
+    const id = pismo.id, pat = `${ottuk}/${encodeURIComponent(id)}`;
+    const opisanie = { id, conversationId: pismo.conversationId, subject: tema, from: { emailAddress: { address: kutiya, name: 'БУЛАДМИН' } }, ...poluchateli, bodyPreview: otkas, hasAttachments: faylove.length > 0 };
     const danni = { zayavka, koy, avtomatichno, pismo: opisanie };
     try {
       for (const f of faylove) {
@@ -323,16 +356,18 @@ export class Zayavki extends DurableObject {
 
   // ---- какво правят служителите
   #podpisNa(imeyl) { return this.#edin('SELECT imeyl, ime, dlazhnost, telefon FROM ekip WHERE imeyl = ?', imeyl) ?? { imeyl, ime: '', dlazhnost: '', telefon: '' }; }
-  #hora() { return [...new Set([...this.#upraviteli(), ...this.#vsichki('SELECT imeyl FROM ekip WHERE dostap = 1').map((e) => e.imeyl)])].map((m) => ({ imeyl: m, ime: this.#podpisNa(m).ime || m })).sort((a, b) => a.ime.localeCompare(b.ime, 'bg')); }
+  /** Екипът, или само тези с достъп до кутията. */
+  #hora(kutiya) { return [...new Set([...this.#upraviteli(), ...this.#vsichki('SELECT imeyl FROM ekip WHERE dostap = 1').map((e) => e.imeyl)])].filter((m) => !kutiya || this.#vizhda(m, kutiya)).map((m) => ({ imeyl: m, ime: this.#podpisNa(m).ime || m })).sort((a, b) => a.ime.localeCompare(b.ime, 'bg')); }
   #imeNa(imeyl) { return imeyl ? this.#podpisNa(imeyl).ime || imeyl : null; }
-  #zaSpisak = (z) => ({ n: z.n, nomer: nomerNa(z.n), tema: z.tema, ime: z.ime, imeyl: z.imeyl, sastoyanie: z.sastoyanie, poel: this.#imeNa(z.poel), otgovoril: z.otgovoril, priklyuchil: z.priklyuchil, neprochetena: z.neprochetena === 1, posledno: z.posledno, srok: z.srok, prosrochena: Boolean(z.srok && z.srok <= Date.now()), etiket: this.#edin('SELECT ime FROM etiketi WHERE n = ?', z.etiket)?.ime ?? null, otkas: this.#edin('SELECT otkas FROM pisma WHERE zayavka = ? AND vhod = 1 ORDER BY koga DESC, n DESC LIMIT 1', z.n)?.otkas ?? '' });
+  #zaSpisak = (z) => ({ n: z.n, nomer: nomerNa(z.n), tema: z.tema, ime: z.ime, imeyl: z.imeyl, kutiya: this.#edin('SELECT adres, ime FROM kutii WHERE adres = ?', z.kutiya), sastoyanie: z.sastoyanie, poel: this.#imeNa(z.poel), otgovoril: z.otgovoril, priklyuchil: z.priklyuchil, neprochetena: z.neprochetena === 1, posledno: z.posledno, srok: z.srok, prosrochena: Boolean(z.srok && z.srok <= Date.now()), etiket: this.#edin('SELECT ime FROM etiketi WHERE n = ?', z.etiket)?.ime ?? null, otkas: this.#edin('SELECT otkas FROM pisma WHERE zayavka = ? AND vhod = 1 ORDER BY koga DESC, n DESC LIMIT 1', z.n)?.otkas ?? '' });
 
-  async spisak(az, { pogled, tarsi, predi, sluzhitel, etiket }) {
+  async spisak(az, { pogled, tarsi, predi, sluzhitel, etiket, kutiya }) {
     const sega = Date.now();
     this.aktivno = sega;
     const chakane = await this.ctx.storage.getAlarm();
-    if (chakane === null || chakane > sega + CHESTO) await this.ctx.storage.setAlarm((this.#nastroyka('procheteno') ?? 0) + CHESTO < sega ? sega : sega + CHESTO);
-    const uslovie = [], a = [];
+    if (chakane === null || chakane > sega + CHESTO) await this.ctx.storage.setAlarm((this.#nastroyka('opit') ?? 0) + CHESTO < sega ? sega : sega + CHESTO);
+    const moi = this.#kutiiNa(az.imeyl), izbrani = kutiya ? moi.filter((k) => k === kutiya) : moi;
+    const uslovie = [`kutiya IN (${izbrani.map(() => '?').join(', ')})`], a = [...izbrani];
     const q = tekst(tarsi, 100).toLowerCase();
     if (q) for (const duma of q.split(/\s+/).slice(0, 6)) { uslovie.push('instr(tarsi, ?) > 0'); a.push(duma); }
     else if (pogled === 'moi') { uslovie.push(`poel = ? AND ${OTVORENI}`); a.push(az.imeyl); } else if (pogled === 'otvoreni') uslovie.push(OTVORENI);
@@ -348,16 +383,17 @@ export class Zayavki extends DurableObject {
     return {
       zayavki: vidimi.map(this.#zaSpisak), oshte: r.length > NA_STRANITSA ? `${kraen.posledno}.${kraen.n}` : null, hora: this.#hora(), etiketi: this.#etiketi(),
       broy: this.broy(az),
-      procheteno: this.#nastroyka('procheteno'), greshka: this.#nastroyka('greshka'),
+      kutii: this.#moiteKutii(az).map((k) => { const s = this.#nastroyka(`poshta|${k.adres}`); return { ...k, procheteno: s?.procheteno ?? null, greshka: s?.greshka ?? null }; }),
     };
   }
+  #moiteKutii(az) { const moi = this.#kutiiNa(az.imeyl); return this.#kutii().filter((k) => k.aktivna && moi.includes(k.adres)).map((k) => ({ adres: k.adres, ime: k.ime })); }
   /** Числата в менюто. „Мои“ брои само тези, по които се чака служителят. */
   broy(az) {
-    const broy = (q, ...a) => this.#edin(`SELECT COUNT(*) AS x FROM zayavki WHERE ${q}`, ...a).x;
+    const moi = this.#kutiiNa(az.imeyl), broy = (q, ...a) => this.#edin(`SELECT COUNT(*) AS x FROM zayavki WHERE ${q} AND kutiya IN (${moi.map(() => '?').join(', ')})`, ...a, ...moi).x;
     return { novi: broy("sastoyanie = 'nova'"), moi: broy("poel = ? AND sastoyanie = 'raboti'", az.imeyl), otvoreni: broy(OTVORENI), prosrocheni: broy('srok <= ?', Date.now()) };
   }
   zayavka(az, n) {
-    const z = this.#edin('SELECT * FROM zayavki WHERE n = ?', Number(n) || 0);
+    const z = this.#zayavkaZa(az, n);
     if (!z) return NYAMA;
     const sega = Date.now();
     // Отварянето се вписва веднъж на час: вижда се кой е чел личните данни, без да се пълни историята.
@@ -365,7 +401,7 @@ export class Zayavki extends DurableObject {
     if (z.poel === az.imeyl) this.sql.exec('UPDATE zayavki SET neprochetena = 0 WHERE n = ?', z.n);
     const p = this.#vsichki('SELECT * FROM pisma WHERE zayavka = ? ORDER BY koga, n', z.n);
     return {
-      ...this.#zaSpisak(z), moya: z.poel === az.imeyl, poelImeyl: z.poel, sazdadena: z.sazdadena, hora: this.#hora(), poslednoPismo: Math.max(0, ...p.map((x) => x.n)),
+      ...this.#zaSpisak(z), moya: z.poel === az.imeyl, poelImeyl: z.poel, sazdadena: z.sazdadena, hora: this.#hora(z.kutiya), poslednoPismo: Math.max(0, ...p.map((x) => x.n)),
       pisma: p.map((x) => ({ n: x.n, vhod: x.vhod === 1, ot: x.ot, otIme: x.otIme, do: JSON.parse(x.do), kopie: JSON.parse(x.kopie), skrito: JSON.parse(x.skrito), tema: x.tema, otkas: x.otkas, koga: x.koga, koy: x.koy, faylove: x.faylove === 1 })),
       hod: this.#vsichki('SELECT koga, koy, vid, kakvo FROM zhurnal WHERE zayavka = ? ORDER BY n DESC LIMIT 200', z.n),
       pishat: this.#vsichki('SELECT imeyl FROM chernovi WHERE zayavka = ? AND imeyl != ? AND promenena > ?', z.n, az.imeyl, sega - PISHE_MS).map((x) => this.#imeNa(x.imeyl)),
@@ -379,13 +415,12 @@ export class Zayavki extends DurableObject {
   /** До кого отива отговорът: последният, който ни е писал, или адресът му за отговор. */
   #kamKogo(z) {
     const p = this.#edin('SELECT ot, otgovorNa FROM pisma WHERE zayavka = ? AND vhod = 1 ORDER BY koga DESC, n DESC LIMIT 1', z.n);
-    const otgovorNa = p ? JSON.parse(p.otgovorNa).map((x) => x.imeyl).filter((x) => x !== this.env.KUTIYA) : [];
+    const otgovorNa = p ? JSON.parse(p.otgovorNa).map((x) => x.imeyl).filter((x) => x !== z.kutiya) : [];
     return otgovorNa.length ? otgovorNa : [p?.ot || z.imeyl].filter(Boolean);
   }
-  async pismo(n, tsyaloto) {
-    const p = this.#edin('SELECT id FROM pisma WHERE n = ?', Number(n) || 0);
-    if (!p) return otkaz(404, 'Няма такова писмо.');
-    const pat = `${this.kutiya}/messages/${encodeURIComponent(p.id)}`;
+  async pismo(az, n, tsyaloto) {
+    const pat = this.#pismoZa(az, n);
+    if (!pat) return otkaz(404, 'Няма такова писмо.');
     try {
       const x = await this.graf.zayavka('GET', `${pat}?$select=body,uniqueBody`), t = !tsyaloto && x.uniqueBody?.content ? x.uniqueBody : x.body;
       const vatreshni = {};
@@ -397,15 +432,15 @@ export class Zayavki extends DurableObject {
     const x = await this.graf.zayavka('GET', `${pat}/attachments?$select=id,name,contentType,size,isInline${sId ? ',microsoft.graph.fileAttachment/contentId' : ''}`);
     return x.value;
   }
-  async faylovete(n) {
-    const p = this.#edin('SELECT id FROM pisma WHERE n = ?', Number(n) || 0);
-    if (!p) return otkaz(404, 'Няма такова писмо.');
-    try { return { faylove: (await this.#faylove(`${this.kutiya}/messages/${encodeURIComponent(p.id)}`)).filter((f) => !f.isInline).map((f) => ({ id: f.id, ime: f.name, razmer: f.size })) }; } catch (g) { return this.#otMicrosoft(g, 'Писмото вече не е в кутията.'); }
+  async faylovete(az, n) {
+    const pat = this.#pismoZa(az, n);
+    if (!pat) return otkaz(404, 'Няма такова писмо.');
+    try { return { faylove: (await this.#faylove(pat)).filter((f) => !f.isInline).map((f) => ({ id: f.id, ime: f.name, razmer: f.size })) }; } catch (g) { return this.#otMicrosoft(g, 'Писмото вече не е в кутията.'); }
   }
-  async prilozhenie(n, id) {
-    const p = this.#edin('SELECT id FROM pisma WHERE n = ?', Number(n) || 0);
-    if (!p) return otkaz(404, 'Няма такъв файл.');
-    const pat = `${this.kutiya}/messages/${encodeURIComponent(p.id)}/attachments/${encodeURIComponent(id)}`;
+  async prilozhenie(az, n, id) {
+    const pismoto = this.#pismoZa(az, n);
+    if (!pismoto) return otkaz(404, 'Няма такъв файл.');
+    const pat = `${pismoto}/attachments/${encodeURIComponent(id)}`;
     try {
       const f = await this.graf.zayavka('GET', `${pat}?$select=name,contentType`), pismoLi = f['@odata.type'] === '#microsoft.graph.itemAttachment';
       return { ime: pismoLi ? `${f.name}.eml` : f.name, vid: f.contentType ?? '', telo: await this.graf.fayl(`${pat}/$value`) };
@@ -416,24 +451,29 @@ export class Zayavki extends DurableObject {
     return g?.status === 404 ? otkaz(404, nyama) : otkaz(502, 'Microsoft 365 не отговори. Опитайте пак след малко.');
   }
   /** Как ще изглежда писмото, от запазената чернова. */
-  pregled(az, n, chas) {
-    const t = this.#edin('SELECT tekst FROM chernovi WHERE zayavka = ? AND imeyl = ?', Number(n) || 0, az.imeyl)?.tekst ?? '';
-    return pokazhi({ vid: 'html', tekst: this.#oformi(az, Number(n) ? nomerNa(Number(n)) : 'CALL-0000', t, chas) });
+  pregled(az, n, chas, ot) {
+    const z = Number(n) ? this.#zayavkaZa(az, n) : { kutiya: this.#otKoya(az, ot) }, t = z && this.#edin('SELECT tekst FROM chernovi WHERE zayavka = ? AND imeyl = ?', z.n ?? 0, az.imeyl)?.tekst;
+    return pokazhi({ vid: 'html', tekst: this.#oformi(az, z?.n ? nomerNa(z.n) : 'CALL-0000', this.#popalni(az, z, t ?? ''), chas, z?.kutiya) });
   }
-  #oformi(az, nomer, t, chas) { return pisma.list({ nomer, chas, tyalo: pisma.tekstKamHtml(t.replaceAll('{номер}', nomer)), podpisat: pisma.podpis(this.env, { ...this.#podpisNa(az.imeyl), ime: this.#podpisNa(az.imeyl).ime || az.ime }) }); }
+  /** Кутията, от която тръгва ново писмо: избраната, ако има достъп до нея, иначе първата му. */
+  #otKoya(az, ot) { const moi = this.#moiteKutii(az).map((k) => k.adres); return ot ? moi.find((k) => k === ot) : moi[0]; }
+  /** {име}, {номер} и {служител} се попълват и тук: може да са написани на ръка. Непознато име изчезва заедно със запетаята пред него. */
+  #popalni(az, z, t) {
+    const ime = z?.ime && !z.ime.includes('@') ? z.ime : null, x = ime ? t.replace(/\{\s*име\s*\}/gi, () => ime) : t.replace(/,?[ \t]*\{\s*име\s*\}/gi, '');
+    return x.replace(/\{\s*номер\s*\}/gi, z?.n ? nomerNa(z.n) : 'CALL-0000').replace(/\{\s*служител\s*\}/gi, () => this.#podpisNa(az.imeyl).ime || az.ime);
+  }
+  #oformi(az, nomer, t, chas, kutiya) { return pisma.list({ nomer, chas, tyalo: pisma.tekstKamHtml(t), podpisat: pisma.podpis(this.env, { ...this.#podpisNa(az.imeyl), ime: this.#podpisNa(az.imeyl).ime || az.ime, kutiya }) }); }
 
   /** Чисти въведеното за изпращане, или връща { greshka }. */
-  #zaPrashtane(az, t) {
+  #zaPrashtane(az, t, kutiya) {
     const adresi = (x) => [...new Set(poshta(Array.isArray(x) ? x.join(',') : x).split(/[\s,;]+/).filter(Boolean))];
     const do_ = adresi(t.do), kopie = adresi(t.kopie).filter((m) => !do_.includes(m)), skrito = adresi(t.skrito).filter((m) => !do_.includes(m) && !kopie.includes(m)), losh = [...do_, ...kopie, ...skrito].find((m) => !imeylLi(m));
     if (losh) return otkaz(422, `Проверете адреса ${losh}.`);
     if (!do_.length) return otkaz(422, 'Въведете до кого е писмото.');
-    if ([...do_, ...kopie, ...skrito].includes(this.env.KUTIYA)) return otkaz(422, `Писмото не може да е до ${this.env.KUTIYA}.`);
+    if ([...do_, ...kopie, ...skrito].includes(kutiya)) return otkaz(422, `Писмото излиза от ${kutiya} и не може да е до същия адрес.`);
     if (do_.length + kopie.length + skrito.length > 20) return otkaz(422, 'Получателите може да са най-много 20.');
     const novo = tekst(t.tekst, 50_000);
     if (!novo) return otkaz(422, 'Напишете текста на писмото.');
-    const ostanalo = /\{(име|служител)\}/.exec(novo)?.[0];
-    if (ostanalo) return otkaz(422, `В текста е останало ${ostanalo}. Напишете името или го изтрийте.`);
     if (!this.#podpisNa(az.imeyl).ime) return otkaz(422, 'Първо попълнете подписа си.', { podpis: true });
     let faylove;
     try { faylove = (Array.isArray(t.faylove) ? t.faylove : []).slice(0, 20).map((f) => ({ ime: edinRed(f.ime, 200).replace(/[\\/:*?"<>|]/g, '_') || 'файл', vid: /^[\w.+-]+\/[\w.+-]+$/.test(f.vid) ? f.vid : 'application/octet-stream', baytove: Uint8Array.fromBase64(String(f.danni)) })); } catch { return otkaz(422, 'Файл не се прочете. Прикачете го отново.'); }
@@ -447,10 +487,11 @@ export class Zayavki extends DurableObject {
     return otkaz(502, 'Писмото не тръгна. Текстът е запазен. Опитайте пак след малко.');
   }
   async otgovor(az, t) {
-    const n = Number(t.n) || 0, z = this.#edin('SELECT * FROM zayavki WHERE n = ?', n);
+    const z = this.#zayavkaZa(az, t.n), n = z?.n;
     if (!z) return NYAMA;
-    const x = this.#zaPrashtane(az, t);
+    const x = this.#zaPrashtane(az, t, z.kutiya);
     if (x.greshka) return x;
+    x.tekst = this.#popalni(az, z, x.tekst);
     const kraen = this.#edin("SELECT MAX(n) AS x FROM pisma WHERE zayavka = ? AND COALESCE(koy, '') != 'Системата'", n).x ?? 0;
     if (kraen > (Number(t.posledno) || 0)) return otkaz(409, 'Докато пишехте, в заявката има ново писмо. Прочетете го и изпратете пак. Текстът е запазен.', { novo: true });
     if (z.poel && z.poel !== az.imeyl && t.vaprekiTova !== true) return otkaz(409, `Заявката е поета от ${this.#imeNa(z.poel)}. Да изпратим ли отговора въпреки това?`, { potvardi: true });
@@ -458,7 +499,7 @@ export class Zayavki extends DurableObject {
     this.sql.exec('UPDATE zayavki SET prashta = ? WHERE n = ?', Date.now() + PRASHTA_MS, n);
     const osnova = this.#edin('SELECT id FROM pisma WHERE zayavka = ? ORDER BY vhod DESC, koga DESC, n DESC LIMIT 1', n)?.id;
     try {
-      await this.#izprati({ zayavka: n, koy: { ime: az.ime, imeyl: az.imeyl }, osnova, tema: pisma.temaS(nomerNa(n), z.tema, true), ...x, tekst: x.tekst.replaceAll('{номер}', nomerNa(n)), novo: this.#oformi(az, nomerNa(n), x.tekst, t.chas === true) });
+      await this.#izprati({ zayavka: n, koy: { ime: az.ime, imeyl: az.imeyl }, osnova, tema: pisma.temaS(nomerNa(n), z.tema, true), ...x, novo: this.#oformi(az, nomerNa(n), x.tekst, t.chas === true, z.kutiya) });
       if (t.priklyuchi === true) await this.priklyuchi(az, n);
       else if (Number(t.napomni) > 0) await this.napomni(az, n, t.napomni);
       return { ok: true };
@@ -466,12 +507,15 @@ export class Zayavki extends DurableObject {
   }
   /** Ново писмо, което започваме ние. И то получава номер. */
   async novo(az, t) {
-    const x = this.#zaPrashtane(az, t), tema = edinRed(t.tema, 200);
+    const kutiya = this.#otKoya(az, t.ot);
+    if (!kutiya) return otkaz(403, 'Нямате достъп до тази кутия.');
+    const x = this.#zaPrashtane(az, t, kutiya), tema = edinRed(t.tema, 200);
     if (x.greshka) return x;
     if (!tema) return otkaz(422, 'Въведете тема.');
-    const n = this.#novaZayavka({ tema, imeyl: x.do_[0], ime: x.do_[0], sastoyanie: 'raboti', poel: az.imeyl, koga: Date.now() });
+    const n = this.#novaZayavka({ kutiya, tema, imeyl: x.do_[0], ime: x.do_[0], sastoyanie: 'raboti', poel: az.imeyl, koga: Date.now() });
+    x.tekst = this.#popalni(az, { n }, x.tekst);
     try {
-      await this.#izprati({ zayavka: n, koy: { ime: az.ime, imeyl: az.imeyl }, tema: pisma.temaS(nomerNa(n), tema, false), ...x, tekst: x.tekst.replaceAll('{номер}', nomerNa(n)), novo: this.#oformi(az, nomerNa(n), x.tekst, t.chas === true) });
+      await this.#izprati({ zayavka: n, koy: { ime: az.ime, imeyl: az.imeyl }, tema: pisma.temaS(nomerNa(n), tema, false), ...x, novo: this.#oformi(az, nomerNa(n), x.tekst, t.chas === true, kutiya) });
       if (Number(t.napomni) > 0) await this.napomni(az, n, t.napomni);
       this.sql.exec('DELETE FROM chernovi WHERE zayavka = 0 AND imeyl = ?', az.imeyl);
       return { n };
@@ -480,8 +524,8 @@ export class Zayavki extends DurableObject {
       return { ...this.#neTragna(g), ...(g?.neyasno && { n }) };
     } finally { await this.#nasrochi(); }
   }
-  async #promeni(n, rabota) {
-    const z = this.#edin('SELECT * FROM zayavki WHERE n = ?', Number(n) || 0);
+  async #promeni(az, n, rabota) {
+    const z = this.#zayavkaZa(az, n);
     if (!z) return NYAMA;
     const r = rabota(z);
     if (r?.greshka) return r;
@@ -491,7 +535,7 @@ export class Zayavki extends DurableObject {
     return { ok: true };
   }
   poemi(az, n, vmesto) {
-    return this.#promeni(n, (z) => {
+    return this.#promeni(az, n, (z) => {
       if (z.poel === az.imeyl) return null;
       // Двама натискат едновременно: вторият вижда кой го е изпреварил.
       if (z.poel && z.poel !== poshta(vmesto)) return otkaz(409, `Заявката вече е поета от ${this.#imeNa(z.poel)}.`, { zaeta: true });
@@ -501,26 +545,26 @@ export class Zayavki extends DurableObject {
   }
   vazlozhi(az, n, komu) {
     const m = poshta(komu);
-    return this.#promeni(n, (z) => {
-      if (m && !this.#eEkip(m)) return otkaz(422, 'Този служител няма достъп.');
+    return this.#promeni(az, n, (z) => {
+      if (m && !this.#vizhda(m, z.kutiya)) return otkaz(422, 'Този служител няма достъп до кутията на заявката.');
       if ((z.poel ?? '') === m) return null;
       if (m) this.sql.exec("UPDATE zayavki SET poel = ?, neprochetena = 1, sastoyanie = CASE sastoyanie WHEN 'nova' THEN 'raboti' ELSE sastoyanie END WHERE n = ?", m, z.n);
       else this.sql.exec("UPDATE zayavki SET poel = NULL, sastoyanie = CASE sastoyanie WHEN 'raboti' THEN 'nova' ELSE sastoyanie END WHERE n = ?", z.n);
       this.#otbelezhi(z.n, az, 'poe', m ? `Възложи заявката на ${this.#imeNa(m)}` : 'Освободи заявката');
-      if (m && m !== az.imeyl) this.#izvesti(m, { zaglavie: `Възложена Ви е ${nomerNa(z.n)}`, tekst: `${az.ime} Ви възложи заявката „${z.tema}“ от ${z.ime}.`, adres: `/#z=${z.n}`, etiket: `z${z.n}` }, true);
+      if (m && m !== az.imeyl) this.#izvesti(m, z.kutiya, { zaglavie: `Възложена Ви е ${nomerNa(z.n)}`, tekst: `${az.ime} Ви възложи заявката „${z.tema}“ от ${z.ime}.`, adres: `/#z=${z.n}`, etiket: `z${z.n}` }, true);
     });
   }
   priklyuchi(az, n) {
-    return this.#promeni(n, (z) => {
+    return this.#promeni(az, n, (z) => {
       if (z.sastoyanie === 'priklyuchena') return null;
       this.sql.exec("UPDATE zayavki SET sastoyanie = 'priklyuchena', priklyuchil = ?, neprochetena = 0 WHERE n = ?", az.ime, z.n);
       this.#otbelezhi(z.n, az, 'priklyuchi', 'Приключи заявката');
       this.sql.exec('DELETE FROM napomnyaniya WHERE zayavka = ?', z.n);
-      if (this.#nastroyka('otsenka') && !z.pitana && !this.#edin("SELECT 1 AS x FROM opashka WHERE vid = 'otsenka' AND zayavka = ?", z.n)) this.#nov('otsenka', z.n, OTSENKA_SLED);
+      if (this.#kutiyaNa(z.n)?.otsenka && !z.pitana && !this.#edin("SELECT 1 AS x FROM opashka WHERE vid = 'otsenka' AND zayavka = ?", z.n)) this.#nov('otsenka', z.n, OTSENKA_SLED);
     });
   }
   otvori(az, n) {
-    return this.#promeni(n, (z) => {
+    return this.#promeni(az, n, (z) => {
       if (z.sastoyanie !== 'priklyuchena') return null;
       this.sql.exec('UPDATE zayavki SET sastoyanie = ?, priklyuchil = NULL WHERE n = ?', z.poel ? 'raboti' : 'nova', z.n);
       this.#otbelezhi(z.n, az, 'otvori', 'Отвори отново заявката');
@@ -528,7 +572,7 @@ export class Zayavki extends DurableObject {
   }
   /** Напомня на служителя, ако дотогава клиентът не е писал. Идва в работно време. */
   async napomni(az, n, dni) {
-    const z = this.#edin('SELECT n, sastoyanie FROM zayavki WHERE n = ?', Number(n) || 0), d = Number(dni);
+    const z = this.#zayavkaZa(az, n), d = Number(dni);
     if (!z) return NYAMA;
     if (!Number.isInteger(d) || d < 0 || d > 60) return otkaz(422, 'Изберете до 60 дни.');
     if (!d) { this.sql.exec('DELETE FROM napomnyaniya WHERE zayavka = ? AND imeyl = ?', z.n, az.imeyl); return { ok: true }; }
@@ -538,7 +582,7 @@ export class Zayavki extends DurableObject {
     return { ok: true };
   }
   etiket(az, n, etiket) {
-    const e = Number(etiket) ? this.#edin('SELECT n, ime FROM etiketi WHERE n = ?', Number(etiket)) : null, z = this.#edin('SELECT n FROM zayavki WHERE n = ?', Number(n) || 0);
+    const e = Number(etiket) ? this.#edin('SELECT n, ime FROM etiketi WHERE n = ?', Number(etiket)) : null, z = this.#zayavkaZa(az, n);
     if (!z) return NYAMA;
     if (Number(etiket) && !e) return otkaz(404, 'Няма такъв етикет.');
     this.sql.exec('UPDATE zayavki SET etiket = ? WHERE n = ?', e?.n ?? null, z.n);
@@ -548,18 +592,18 @@ export class Zayavki extends DurableObject {
   belezhka(az, n, t) {
     const x = tekst(t, 2000);
     if (!x) return otkaz(422, 'Напишете бележката.');
-    if (!this.#edin('SELECT 1 AS x FROM zayavki WHERE n = ?', Number(n) || 0)) return NYAMA;
+    if (!this.#zayavkaZa(az, n)) return NYAMA;
     this.#otbelezhi(Number(n), az, 'belezhka', x);
     return { ok: true };
   }
   chernova(az, n, t) {
     const x = String(t ?? '').slice(0, 50_000), z = Number(n) || 0;
-    if (z && !this.#edin('SELECT 1 AS x FROM zayavki WHERE n = ?', z)) return NYAMA;
+    if (z && !this.#zayavkaZa(az, z)) return NYAMA;
     if (x.trim()) this.sql.exec('INSERT OR REPLACE INTO chernovi VALUES (?, ?, ?, ?)', z, az.imeyl, x, Date.now());
     else this.sql.exec('DELETE FROM chernovi WHERE zayavka = ? AND imeyl = ?', z, az.imeyl);
     return { ok: true };
   }
-  novata(az) { return { chernova: this.#edin('SELECT tekst FROM chernovi WHERE zayavka = 0 AND imeyl = ?', az.imeyl)?.tekst ?? '', podpis: Boolean(this.#podpisNa(az.imeyl).ime), shabloni: this.shabloni(az).shabloni, az: this.#podpisNa(az.imeyl).ime || az.ime }; }
+  novata(az) { return { kutii: this.#moiteKutii(az), chernova: this.#edin('SELECT tekst FROM chernovi WHERE zayavka = 0 AND imeyl = ?', az.imeyl)?.tekst ?? '', podpis: Boolean(this.#podpisNa(az.imeyl).ime), shabloni: this.shabloni(az).shabloni, az: this.#podpisNa(az.imeyl).ime || az.ime }; }
 
   // ---- готови отговори: всеки служител въвежда свои и решава дали да ги виждат всички
   shabloni(az) { return { shabloni: this.#vsichki('SELECT * FROM shabloni WHERE imeyl = ? OR obsht = 1', az.imeyl).map((s) => ({ n: s.n, ime: s.ime, tekst: s.tekst, obsht: s.obsht === 1, ot: s.imeyl === az.imeyl ? null : this.#imeNa(s.imeyl), moga: s.imeyl === az.imeyl || az.rolya === 'upravitel' })).sort((a, b) => a.ime.localeCompare(b.ime, 'bg')) }; }
@@ -620,8 +664,8 @@ export class Zayavki extends DurableObject {
   mahniUstroystvo(az, t) { this.sql.exec('DELETE FROM ustroystva WHERE endpoint = ? AND imeyl = ?', String(t.endpoint ?? ''), az.imeyl); return { ok: true }; }
   #zaRaznasyane(endpoint, imeyl, x) { this.sql.exec('INSERT INTO izvestiya (endpoint, imeyl, danni, sled) VALUES (?, ?, ?, ?)', endpoint, imeyl, JSON.stringify(x), Date.now()); }
   /** До всички устройства на служителя. Важното отива по имейл, ако няма нито едно. */
-  #izvesti(imeyl, x, vazhno = false) {
-    if (!this.#eEkip(imeyl)) return;
+  #izvesti(imeyl, kutiya, x, vazhno = false) {
+    if (!this.#vizhda(imeyl, kutiya)) return; // в известието има име и тема
     const u = this.#vsichki('SELECT endpoint FROM ustroystva WHERE imeyl = ?', imeyl);
     for (const { endpoint } of u) this.#zaRaznasyane(endpoint, imeyl, x);
     if (!u.length && vazhno) this.#zaRaznasyane(null, imeyl, x);
@@ -631,20 +675,22 @@ export class Zayavki extends DurableObject {
     const novini = this.novini;
     this.novini = [];
     if (!novini.length) return;
-    for (const { imeyl } of this.#hora()) {
+    const { kutiya } = this.#edin('SELECT kutiya FROM zayavki WHERE n = ?', novini[0].n); // кутиите се четат една по една
+    for (const { imeyl } of this.#hora(kutiya)) {
       const moi = novini.filter((x) => !x.komu || x.komu === imeyl), vazhno = moi.some((x) => x.nova && x.komu);
-      if (moi.length > 3) this.#izvesti(imeyl, { zaglavie: `${moi.length} нови писма`, tekst: [...new Set(moi.map((x) => nomerNa(x.n)))].slice(0, 5).join(', '), adres: '/#novi', etiket: 'novi' }, vazhno);
-      else for (const x of moi) { const z = this.#edin('SELECT tema, ime FROM zayavki WHERE n = ?', x.n); this.#izvesti(imeyl, { zaglavie: `${x.nova ? 'Нова заявка' : 'Ново писмо в'} ${nomerNa(x.n)}`, tekst: `${z.ime}: ${z.tema}`, adres: `/#z=${x.n}`, etiket: `z${x.n}` }, Boolean(x.nova && x.komu)); }
+      if (moi.length > 3) this.#izvesti(imeyl, kutiya, { zaglavie: `${moi.length} нови писма`, tekst: [...new Set(moi.map((x) => nomerNa(x.n)))].slice(0, 5).join(', '), adres: '/#novi', etiket: 'novi' }, vazhno);
+      else for (const x of moi) { const z = this.#edin('SELECT tema, ime FROM zayavki WHERE n = ?', x.n); this.#izvesti(imeyl, kutiya, { zaglavie: `${x.nova ? 'Нова заявка' : 'Ново писмо в'} ${nomerNa(x.n)}`, tekst: `${z.ime}: ${z.tema}`, adres: `/#z=${x.n}`, etiket: `z${x.n}` }, Boolean(x.nova && x.komu)); }
     }
   }
-  /** Просрочените: веднъж до управителите и до този, който е поел заявката. */
+  /** Просрочените: веднъж до управителите с достъп до кутията и до този, който е поел заявката. Ако няма такъв управител, до всички с достъп. */
   #izvestiZaSrokovete() {
-    const kasni = this.#vsichki(`SELECT n, tema, ime, poel FROM zayavki WHERE srok <= ? AND prosrochena = 0 AND ${OTVORENI}`, Date.now()), upraviteli = this.#upraviteli();
-    if (!kasni.length) return;
-    for (const { n } of kasni) this.sql.exec('UPDATE zayavki SET prosrochena = 1 WHERE n = ?', n);
-    for (const m of new Set([...upraviteli, ...kasni.map((z) => z.poel).filter(Boolean)])) {
-      const moi = upraviteli.includes(m) ? kasni : kasni.filter((z) => z.poel === m), [z] = moi;
-      this.#izvesti(m, moi.length > 1 ? { zaglavie: `${moi.length} просрочени заявки`, tekst: `Чакат отговор: ${moi.slice(0, 5).map((y) => nomerNa(y.n)).join(', ')}${moi.length > 5 ? ' и още' : ''}.`, adres: '/#prosrocheni', etiket: 'prosrocheni' }
+    const vsichki = this.#vsichki(`SELECT n, tema, ime, poel, kutiya FROM zayavki WHERE srok <= ? AND prosrochena = 0 AND ${OTVORENI}`, Date.now());
+    if (!vsichki.length) return;
+    for (const { n } of vsichki) this.sql.exec('UPDATE zayavki SET prosrochena = 1 WHERE n = ?', n);
+    for (const { imeyl: m } of this.#hora()) {
+      const moi = vsichki.filter((z) => { const s = this.#hora(z.kutiya).map((h) => h.imeyl), upr = s.filter((h) => this.#upraviteli().includes(h)); return z.poel === m || (upr.length ? upr : s).includes(m); }), [z] = moi;
+      if (!z) continue;
+      this.#izvesti(m, z.kutiya, moi.length > 1 ? { zaglavie: `${moi.length} просрочени заявки`, tekst: `Чакат отговор: ${moi.slice(0, 5).map((y) => nomerNa(y.n)).join(', ')}${moi.length > 5 ? ' и още' : ''}.`, adres: '/#prosrocheni', etiket: 'prosrocheni' }
         : { zaglavie: `Просрочена заявка ${nomerNa(z.n)}`, tekst: `${z.ime} чака отговор на „${z.tema}“. ${z.poel ? `Поел: ${this.#imeNa(z.poel)}.` : 'Още никой не я е поел.'}`, adres: `/#z=${z.n}`, etiket: `srok${z.n}` }, true);
     }
   }
@@ -655,7 +701,7 @@ export class Zayavki extends DurableObject {
       this.sql.exec("UPDATE zayavki SET neprochetena = 1, sastoyanie = CASE WHEN sastoyanie != 'chaka' THEN sastoyanie WHEN poel IS NULL THEN 'nova' ELSE 'raboti' END WHERE n = ?", z.n);
       this.#otbelezhi(z.n, { ime: 'Системата' }, 'napomni', `Напомни на ${this.#imeNa(imeyl)}, че клиентът не е отговорил`);
       this.#otmeti(z.n);
-      this.#izvesti(imeyl, { zaglavie: `Напомняне за ${nomerNa(z.n)}`, tekst: `Още няма отговор от ${z.ime} по „${z.tema}“.`, adres: `/#z=${z.n}`, etiket: `z${z.n}` }, true);
+      this.#izvesti(imeyl, z.kutiya, { zaglavie: `Напомняне за ${nomerNa(z.n)}`, tekst: `Още няма отговор от ${z.ime} по „${z.tema}“.`, adres: `/#z=${z.n}`, etiket: `z${z.n}` }, true);
     }
   }
   async #raznesi() {
@@ -663,7 +709,7 @@ export class Zayavki extends DurableObject {
       const danni = JSON.parse(x.danni), u = x.endpoint && this.#edin('SELECT * FROM ustroystva WHERE endpoint = ? AND imeyl = ?', x.endpoint, x.imeyl);
       try {
         if (this.env.PRIMER) console.log(`Известие, което локално не се изпраща, до ${x.imeyl}: ${danni.zaglavie}. ${danni.tekst}`);
-        else if (!this.#eEkip(x.imeyl)) { /* междувременно е останал без достъп */ } else if (!x.endpoint) await this.graf.zayavka('POST', `${this.kutiya}/sendMail`, { message: { subject: danni.zaglavie, body: { contentType: 'HTML', content: pisma.izvestie(this.env, danni) }, toRecipients: [kato(x.imeyl)] }, saveToSentItems: false });
+        else if (!this.#eEkip(x.imeyl)) { /* междувременно е останал без достъп */ } else if (!x.endpoint) await this.graf.zayavka('POST', `${this.#pat(this.env.KUTIYA)}/sendMail`, { message: { subject: danni.zaglavie, body: { contentType: 'HTML', content: pisma.izvestie(this.env, danni) }, toRecipients: [kato(x.imeyl)] }, saveToSentItems: false });
         else if (u && !(await izvestiya.izprati(await this.#vapid(), this.env.KUTIYA, u, danni))) this.sql.exec('DELETE FROM ustroystva WHERE endpoint = ?', x.endpoint);
         this.sql.exec('DELETE FROM izvestiya WHERE n = ?', x.n);
       } catch (g) {
@@ -675,26 +721,28 @@ export class Zayavki extends DurableObject {
   }
 
   // ---- отчет за управителя
-  otchet(koy) {
+  /** Само за кутиите, до които управителят има достъп. */
+  otchet(az, koy, samo) {
     const sega = Date.now(), p = vreme.period(koy, sega), rv = this.#rabotnoVreme(), srok = this.#srokMs(), hora = new Map(), etiketi = new Map();
     const sredno = (x) => (x.length ? x.reduce((s, y) => s + y, 0) / x.length : null), minuti = (x) => (x.length ? Math.round(sredno(x) / MIN) : null);
     const na = (imeyl, ime) => { const k = imeyl || ime; if (!hora.has(k)) hora.set(k, { ime: (imeyl && this.#podpisNa(imeyl).ime) || ime, otgovori: 0, priklyucheni: 0, parvi: [], otsenki: [] }); return hora.get(k); };
+    const kutii = this.#moiteKutii(az), izbrani = kutii.map((k) => k.adres).filter((k) => !samo || k === samo), V = `(SELECT n FROM zayavki WHERE kutiya IN (${izbrani.map(() => '?').join(', ')}))`;
     const parvi = [];
     let ot_klienti = 0, ot_nas = 0, bezOtgovor = 0, kasno = 0;
-    for (const z of this.#vsichki('SELECT z.n, z.sastoyanie, z.etiket, (SELECT MIN(koga) FROM pisma WHERE zayavka = z.n AND vhod = 1) AS parvo FROM zayavki z WHERE sazdadena >= ? AND sazdadena < ?', p.ot, p.do)) {
+    for (const z of this.#vsichki('SELECT z.n, z.sastoyanie, z.etiket, (SELECT MIN(koga) FROM pisma WHERE zayavka = z.n AND vhod = 1) AS parvo FROM zayavki z WHERE sazdadena >= ? AND sazdadena < ? AND n IN ' + V, p.ot, p.do, ...izbrani)) {
       const o = this.#edin(`SELECT koga, koy, koyImeyl FROM pisma WHERE zayavka = ? AND ${OT_CHOVEK} ORDER BY koga, n LIMIT 1`, z.n);
       if (!z.parvo || (o && o.koga < z.parvo)) { ot_nas++; continue; }
       ot_klienti++;
       etiketi.set(z.etiket, (etiketi.get(z.etiket) ?? 0) + 1);
       if (o) { const v = vreme.mezhdu(z.parvo, o.koga, rv); parvi.push(v); na(o.koyImeyl, o.koy).parvi.push(v); if (srok && v > srok) kasno++; } else if (z.sastoyanie !== 'priklyuchena') { bezOtgovor++; if (srok && vreme.mezhdu(z.parvo, sega, rv) > srok) kasno++; }
     }
-    for (const x of this.#vsichki(`SELECT koy, koyImeyl, COUNT(*) AS broy FROM pisma WHERE ${OT_CHOVEK} AND koga >= ? AND koga < ? GROUP BY COALESCE(koyImeyl, koy)`, p.ot, p.do)) na(x.koyImeyl, x.koy).otgovori = x.broy;
-    for (const x of this.#vsichki("SELECT koy, imeyl, COUNT(DISTINCT zayavka) AS broy FROM zhurnal WHERE vid = 'priklyuchi' AND koga >= ? AND koga < ? GROUP BY COALESCE(imeyl, koy)", p.ot, p.do)) na(x.imeyl, x.koy).priklyucheni = x.broy;
-    const otsenki = this.#vsichki('SELECT * FROM otsenki WHERE koga >= ? AND koga < ? ORDER BY koga DESC', p.ot, p.do);
+    for (const x of this.#vsichki(`SELECT koy, koyImeyl, COUNT(*) AS broy FROM pisma WHERE ${OT_CHOVEK} AND koga >= ? AND koga < ? AND zayavka IN ${V} GROUP BY COALESCE(koyImeyl, koy)`, p.ot, p.do, ...izbrani)) na(x.koyImeyl, x.koy).otgovori = x.broy;
+    for (const x of this.#vsichki(`SELECT koy, imeyl, COUNT(DISTINCT zayavka) AS broy FROM zhurnal WHERE vid = 'priklyuchi' AND koga >= ? AND koga < ? AND zayavka IN ${V} GROUP BY COALESCE(imeyl, koy)`, p.ot, p.do, ...izbrani)) na(x.imeyl, x.koy).priklyucheni = x.broy;
+    const otsenki = this.#vsichki(`SELECT * FROM otsenki WHERE koga >= ? AND koga < ? AND zayavka IN ${V} ORDER BY koga DESC`, p.ot, p.do, ...izbrani);
     for (const x of otsenki) if (x.imeyl || x.koy) na(x.imeyl, x.koy).otsenki.push(x.otsenka);
     return {
-      ot: p.otData, do: p.doData, srokChasa: srok / CHAS, ot_klienti, ot_nas, bezOtgovor, kasno, parvi: minuti(parvi),
-      priklyucheni: this.#edin("SELECT COUNT(DISTINCT zayavka) AS x FROM zhurnal WHERE vid = 'priklyuchi' AND koga >= ? AND koga < ?", p.ot, p.do).x,
+      kutii, ot: p.otData, do: p.doData, srokChasa: srok / CHAS, ot_klienti, ot_nas, bezOtgovor, kasno, parvi: minuti(parvi),
+      priklyucheni: this.#edin(`SELECT COUNT(DISTINCT zayavka) AS x FROM zhurnal WHERE vid = 'priklyuchi' AND koga >= ? AND koga < ? AND zayavka IN ${V}`, p.ot, p.do, ...izbrani).x,
       otsenka: sredno(otsenki.map((x) => x.otsenka)), otsenki: otsenki.length,
       hora: [...hora.values()].map((x) => ({ ime: x.ime, otgovori: x.otgovori, priklyucheni: x.priklyucheni, parvi: minuti(x.parvi), otsenka: sredno(x.otsenki), otsenki: x.otsenki.length })).sort((a, b) => b.otgovori - a.otgovori || a.ime.localeCompare(b.ime, 'bg')),
       etiketi: [...etiketi].map(([n, broy]) => ({ ime: this.#edin('SELECT ime FROM etiketi WHERE n = ?', n)?.ime ?? null, broy })).sort((a, b) => b.broy - a.broy),
@@ -715,17 +763,43 @@ export class Zayavki extends DurableObject {
   nastroyki() {
     const rv = this.#rabotnoVreme(), sega = Date.now(), otvaryame = vreme.otvaryane(sega, rv);
     return {
-      potvarzhdenie: Boolean(this.#nastroyka('potvarzhdenie')), tekstove: this.#tekstove(), otsenka: Boolean(this.#nastroyka('otsenka')), srokChasa: this.#srokMs() / CHAS,
+      tekstove: this.#tekstove(), srokChasa: this.#srokMs() / CHAS,
       vreme: rv, rabotim: vreme.rabotimLi(sega, rv), otvaryame: otvaryame && vreme.sDumi(otvaryame),
       etiketi: this.#vsichki('SELECT * FROM etiketi').sort((a, b) => a.ime.localeCompare(b.ime, 'bg')), hora: this.#hora(),
       ekip: this.#vsichki('SELECT imeyl, ime, dlazhnost FROM ekip WHERE dostap = 1 ORDER BY imeyl'), upraviteli: this.#upraviteli(), kutiya: this.env.KUTIYA,
+      kutii: this.#kutii().map((k) => { const s = this.#nastroyka(`poshta|${k.adres}`); return { ...k, aktivna: k.aktivna === 1, chas: k.chas === 1, avto: Boolean(k.avto), otsenka: Boolean(k.otsenka), hora: this.#hora(k.adres).map((h) => h.imeyl), procheteno: s?.procheteno ?? null, greshka: s?.greshka ?? null }; }),
     };
+  }
+  /** Нова кутия или промяна на съществуваща. Променя само подаденото. Правото за самата кутия се дава отделно в Microsoft 365. */
+  async zapaziKutiya(az, t) {
+    const adres = poshta(t.adres), K = this.env.KUTIYA, stara = this.#edin('SELECT * FROM kutii WHERE adres = ?', adres), vklyucheno = (ime) => (t[ime] === true ? stara?.[ime] || Date.now() : null); // важи за събития след включването
+    if (!imeylLi(adres) || adres.split('@')[1] !== K.split('@')[1]) return otkaz(422, `Въведете адрес, който завършва на @${K.split('@')[1]}.`);
+    if (!stara && this.#kutii().length >= 15) return otkaz(422, 'Кутиите са най-много 15.');
+    const x = {};
+    if ('ime' in t || !stara) { x.ime = edinRed(t.ime, 40); if (!x.ime) return otkaz(422, 'Въведете име на кутията, например отдела.'); }
+    if ('aktivna' in t) x.aktivna = t.aktivna === true || adres === K ? 1 : 0;
+    if ('chas' in t) x.chas = t.chas === true ? 1 : 0;
+    for (const ime of ['avto', 'otsenka']) if (ime in t) x[ime] = vklyucheno(ime);
+    const predi = this.#hora(adres).map((h) => h.imeyl), hora = 'hora' in t ? [...new Set((Array.isArray(t.hora) ? t.hora : []).map(poshta))].filter((m) => this.#eEkip(m)) : predi;
+    if ('komu' in t) { x.komu = poshta(t.komu) || null; if (x.komu && !hora.includes(x.komu) && !(adres === K && this.#upraviteli().includes(x.komu))) return otkaz(422, 'Дайте достъп на служителя, на когото се възлагат заявките.'); }
+    this.ctx.storage.transactionSync(() => {
+      if (!stara) this.sql.exec('INSERT INTO kutii (adres, ime) VALUES (?, ?)', adres, x.ime);
+      for (const [ime, y] of Object.entries(x)) this.sql.exec(`UPDATE kutii SET ${ime} = ? WHERE adres = ?`, y, adres);
+      if ('hora' in t) { this.sql.exec('DELETE FROM dostap WHERE kutiya = ?', adres); for (const m of hora) this.sql.exec('INSERT INTO dostap VALUES (?, ?)', adres, m); }
+    });
+    for (const m of predi) if (!this.#vizhda(m, adres)) await this.#otnemi(az, m, adres);
+    await this.#nasrochi();
+    return { ok: true };
+  }
+  /** Човекът вече няма достъп: черновите и напомнянията му се махат, а отворените му заявки стават свободни. */
+  async #otnemi(az, imeyl, kutiya) {
+    for (const t of ['chernovi', 'napomnyaniya']) this.sql.exec(`DELETE FROM ${t} WHERE imeyl = ? AND zayavka IN (SELECT n FROM zayavki WHERE kutiya = ?)`, imeyl, kutiya);
+    for (const { n } of this.#vsichki(`SELECT n FROM zayavki WHERE poel = ? AND kutiya = ? AND ${OTVORENI}`, imeyl, kutiya)) await this.vazlozhi({ ...az, vsichko: true }, n, '');
   }
   #tekstove() { return { ...pisma.AVTOMATICHNI, ...this.#nastroyka('tekstove') }; }
   /** Променя само подаденото: всяка част от екрана се записва отделно. */
   async zapaziNastroyki(t) {
-    const x = {}, vklyucheno = (ime) => (t[ime] === true ? this.#nastroyka(ime) || Date.now() : null); // важи за събития след включването
-    for (const ime of ['potvarzhdenie', 'otsenka']) if (ime in t) x[ime] = vklyucheno(ime);
+    const x = {};
     if ('tekstove' in t) {
       x.tekstove = { raboten: tekst(t.tekstove?.raboten, 5000), pochiven: tekst(t.tekstove?.pochiven, 5000) };
       if (Object.values(x.tekstove).some((y) => !y.includes('{номер}'))) return otkaz(422, 'И в двата текста трябва да има {номер}, за да знае клиентът номера си.');
@@ -742,7 +816,9 @@ export class Zayavki extends DurableObject {
     const m = poshta(t.imeyl);
     if (!imeylLi(m)) return otkaz(422, 'Въведете имейл като ime@buladmin.eu.');
     if (this.#upraviteli().includes(m)) return otkaz(422, 'Този човек е управител и вече има достъп.');
+    if (this.#eEkip(m)) return { ok: true };
     this.sql.exec('INSERT INTO ekip (imeyl) VALUES (?) ON CONFLICT (imeyl) DO UPDATE SET dostap = 1', m);
+    this.sql.exec('INSERT OR IGNORE INTO dostap VALUES (?, ?)', this.env.KUTIYA, m); // останалите кутии се дават от „Кутии“
     return { ok: true };
   }
   /** Подписът и името остават за историята; заявките му се връщат при новите. */
@@ -750,18 +826,16 @@ export class Zayavki extends DurableObject {
     const m = poshta(t.imeyl);
     this.sql.exec('UPDATE ekip SET dostap = 0 WHERE imeyl = ?', m);
     this.sql.exec('DELETE FROM sesii WHERE imeyl = ?', m);
-    for (const x of ['chernovi', 'ustroystva', 'napomnyaniya', 'izvestiya']) this.sql.exec(`DELETE FROM ${x} WHERE imeyl = ?`, m);
-    if (!this.#eEkip(m)) for (const { n } of this.#vsichki(`SELECT n FROM zayavki WHERE poel = ? AND ${OTVORENI}`, m)) await this.vazlozhi(az, n, '');
+    for (const x of ['chernovi', 'ustroystva', 'napomnyaniya', 'izvestiya', 'dostap']) this.sql.exec(`DELETE FROM ${x} WHERE imeyl = ?`, m);
+    if (!this.#eEkip(m)) for (const { n } of this.#vsichki(`SELECT n FROM zayavki WHERE poel = ? AND ${OTVORENI}`, m)) await this.vazlozhi({ ...az, vsichko: true }, n, '');
     return { ok: true };
   }
 
   // ---- на заден план
   async #nasrochi() {
     const sega = Date.now(), pismo = this.#edin('SELECT MIN(sled) AS x FROM (SELECT sled FROM opashka UNION ALL SELECT sled FROM izvestiya)').x ?? Infinity;
-    const chetene = (this.#nastroyka('procheteno') ?? 0) + (sega - this.aktivno < 5 * MIN ? CHESTO : RYADKO);
-    // При грешка „прочетено“ не мърда, затова следващият опит е най-рано след половин минута.
-    const g = this.#nastroyka('greshka');
-    await this.ctx.storage.setAlarm(Math.max(sega + 1000, Math.min(pismo, g ? Math.max(chetene, g.koga + CHESTO) : chetene)));
+    const chetene = (this.#nastroyka('opit') ?? 0) + (sega - this.aktivno < 5 * MIN ? CHESTO : RYADKO);
+    await this.ctx.storage.setAlarm(Math.max(sega + 1000, Math.min(pismo, chetene)));
   }
   /** Никога не хвърля: след няколко грешки Cloudflare спира да вика обекта и пощата би замлъкнала. */
   async alarm() {
@@ -786,23 +860,23 @@ export class Zayavki extends DurableObject {
   async #otmetka(n) {
     const z = this.#edin('SELECT * FROM zayavki WHERE n = ?', n), p = z && this.#edin('SELECT id FROM pisma WHERE zayavka = ? AND vhod = 1 ORDER BY koga DESC, n DESC LIMIT 1', n);
     if (!p) return;
-    const pat = `${this.kutiya}/messages/${encodeURIComponent(p.id)}`, { categories = [] } = await this.graf.zayavka('GET', `${pat}?$select=categories`);
+    const pat = `${this.#pat(z.kutiya)}/messages/${encodeURIComponent(p.id)}`, { categories = [] } = await this.graf.zayavka('GET', `${pat}?$select=categories`);
     const nashi = [nomerNa(n), ...(z.poel ? [`Поел: ${this.#imeNa(z.poel)}`] : []), ...(z.sastoyanie === 'priklyuchena' ? ['Приключена'] : [])];
     await this.graf.zayavka('PATCH', pat, { categories: [...categories.filter((c) => !/^(CALL-\d+$|Поел: |Приключена$)/.test(c)), ...nashi], ...(['chaka', 'priklyuchena'].includes(z.sastoyanie) && { isRead: true }) });
   }
   /** Потвърждение с номера. На бюлетини, автоматични писма и свои адреси не се отговаря, за да не си пишат две машини. */
   async #potvardi(n) {
     const z = this.#edin('SELECT * FROM zayavki WHERE n = ?', n), p = z && this.#edin('SELECT id, ot FROM pisma WHERE zayavka = ? AND vhod = 1 ORDER BY koga, n LIMIT 1', n);
-    if (!p || !imeylLi(p.ot) || !this.#nastroyka('potvarzhdenie') || this.#edin('SELECT 1 AS x FROM pisma WHERE zayavka = ? AND vhod = 0', n)) return;
-    if (await this.#mashinaLi(p)) return;
+    if (!p || !imeylLi(p.ot) || !this.#kutiyaNa(n)?.avto || this.#edin('SELECT 1 AS x FROM pisma WHERE zayavka = ? AND vhod = 0', n)) return;
+    if (await this.#mashinaLi(p, z.kutiya)) return;
     if (!this.#dopuska(`potvarzhdenie|${p.ot}`, 3, DEN)) return;
     const sega = Date.now(), rv = this.#rabotnoVreme(), otvaryame = vreme.rabotimLi(sega, rv) ? null : vreme.otvaryane(sega, rv), t = this.#tekstove();
-    await this.#izprati({ zayavka: n, koy: { ime: 'Системата' }, tema: pisma.temaS(nomerNa(n), z.tema, true), do_: [p.ot], kopie: [], tekst: 'Автоматично потвърждение с номера на заявката', novo: pisma.potvarzhdenie(nomerNa(n), otvaryame ? t.pochiven : t.raboten, vreme.sDumi(otvaryame ?? sega)), avtomatichno: 'potvarzhdenie' });
+    await this.#izprati({ zayavka: n, koy: { ime: 'Системата' }, tema: pisma.temaS(nomerNa(n), z.tema, true), do_: [p.ot], kopie: [], tekst: 'Автоматично потвърждение с номера на заявката', novo: pisma.potvarzhdenie(nomerNa(n), otvaryame ? t.pochiven : t.raboten, vreme.sDumi(otvaryame ?? sega), this.#kutiyaNa(n).chas === 1), avtomatichno: 'potvarzhdenie' });
   }
   /** Свой адрес, бюлетин или автоматично писмо. */
-  async #mashinaLi({ id, ot }) {
+  async #mashinaLi({ id, ot }, kutiya) {
     if (ot.endsWith(`@${this.env.KUTIYA.split('@')[1]}`) || MASHINA.test(ot)) return true;
-    const { internetMessageHeaders = [] } = await this.graf.zayavka('GET', `${this.kutiya}/messages/${encodeURIComponent(id)}?$select=internetMessageHeaders`);
+    const { internetMessageHeaders = [] } = await this.graf.zayavka('GET', `${this.#pat(kutiya)}/messages/${encodeURIComponent(id)}?$select=internetMessageHeaders`);
     const zagl = Object.fromEntries(internetMessageHeaders.map((x) => [x.name.toLowerCase(), x.value.toLowerCase()]));
     return Boolean((zagl['auto-submitted'] && zagl['auto-submitted'] !== 'no') || zagl['list-id'] || zagl['list-unsubscribe'] || /bulk|list|junk/.test(zagl.precedence ?? '') || /all|autoreply|oof/.test(zagl['x-auto-response-suppress'] ?? ''));
   }
@@ -811,8 +885,8 @@ export class Zayavki extends DurableObject {
   /** Час след приключването, веднъж за заявка и най-много веднъж на ден за човек. Само ако му е отговорил служител. */
   async #pomoliZaOtsenka(n) {
     const z = this.#edin("SELECT * FROM zayavki WHERE n = ? AND sastoyanie = 'priklyuchena'", n), p = z && this.#edin('SELECT id, ot FROM pisma WHERE zayavka = ? AND vhod = 1 ORDER BY koga DESC, n DESC LIMIT 1', n);
-    if (!p || !imeylLi(p.ot) || !this.#nastroyka('otsenka') || !this.#edin(`SELECT 1 AS x FROM pisma WHERE zayavka = ? AND ${OT_CHOVEK}`, n)) return;
-    if (this.#edin('SELECT 1 AS x FROM zayavki WHERE imeyl = ? AND n != ? AND pitanaKoga > ?', z.imeyl, n, Date.now() - DEN) || (await this.#mashinaLi(p))) return;
+    if (!p || !imeylLi(p.ot) || !this.#kutiyaNa(n)?.otsenka || !this.#edin(`SELECT 1 AS x FROM pisma WHERE zayavka = ? AND ${OT_CHOVEK}`, n)) return;
+    if (this.#edin('SELECT 1 AS x FROM zayavki WHERE imeyl = ? AND n != ? AND pitanaKoga > ?', z.imeyl, n, Date.now() - DEN) || (await this.#mashinaLi(p, z.kutiya))) return;
     const klyuch = slucheen();
     this.sql.exec('UPDATE zayavki SET pitana = ?, pitanaKoga = ? WHERE n = ?', await hash(klyuch), Date.now(), n);
     await this.#izprati({ zayavka: n, koy: { ime: 'Системата' }, tema: pisma.temaS(nomerNa(n), z.tema, true), do_: [p.ot], kopie: [], tekst: 'Автоматична молба за оценка', novo: pisma.otsenka(this.env, nomerNa(n), klyuch), avtomatichno: 'otsenka' });
@@ -847,9 +921,9 @@ export class Zayavki extends DurableObject {
     const m = poshta(imeyl), koga = (ms) => new Date(ms).toISOString();
     const moi = m ? this.#vsichki('SELECT * FROM zayavki WHERE imeyl = ?1 OR n IN (SELECT zayavka FROM pisma WHERE ot = ?1) ORDER BY n DESC', m) : [];
     return {
-      nameren: moi.length > 0, nepalno: [], belezhki: ['Самите писма са в кутията call@buladmin.eu в Microsoft 365 и се търсят там.'],
+      nameren: moi.length > 0, nepalno: [], belezhki: [`Самите писма са в Microsoft 365 и се търсят там, в кутиите ${this.#kutii().map((k) => k.adres).join(', ')}.`],
       pravila: { zashto: 'За отговор на писма до БУЛАДМИН.', koy: 'Служителите на БУЛАДМИН с достъп до общата поща.', srok: `Списъкът се пази ${PAZI_MESETSI} месеца след последното писмо.` },
-      danni: moi.map((z) => ({ ime: `Заявка ${nomerNa(z.n)}`, redove: [['Име', z.ime], ['Имейл', z.imeyl], ['Тема', z.tema], ['Писма', String(this.#edin('SELECT COUNT(*) AS x FROM pisma WHERE zayavka = ?', z.n).x)], ...this.#vsichki('SELECT ime FROM etiketi WHERE n = ?', z.etiket).map((e) => ['Етикет', e.ime]), ...this.#vsichki('SELECT otsenka, komentar FROM otsenki WHERE zayavka = ?', z.n).map((o) => ['Оценка от клиента', `${o.otsenka} от 5${o.komentar && `: ${o.komentar}`}`]), ...this.#vsichki("SELECT kakvo FROM zhurnal WHERE zayavka = ? AND vid = 'belezhka'", z.n).map((b) => ['Вътрешна бележка', b.kakvo])] })),
+      danni: moi.map((z) => ({ ime: `Заявка ${nomerNa(z.n)}`, redove: [['Кутия', z.kutiya], ['Име', z.ime], ['Имейл', z.imeyl], ['Тема', z.tema], ['Писма', String(this.#edin('SELECT COUNT(*) AS x FROM pisma WHERE zayavka = ?', z.n).x)], ...this.#vsichki('SELECT ime FROM etiketi WHERE n = ?', z.etiket).map((e) => ['Етикет', e.ime]), ...this.#vsichki('SELECT otsenka, komentar FROM otsenki WHERE zayavka = ?', z.n).map((o) => ['Оценка от клиента', `${o.otsenka} от 5${o.komentar && `: ${o.komentar}`}`]), ...this.#vsichki("SELECT kakvo FROM zhurnal WHERE zayavka = ? AND vid = 'belezhka'", z.n).map((b) => ['Вътрешна бележка', b.kakvo])] })),
       zapisi: moi.flatMap((z) => this.#vsichki('SELECT * FROM zhurnal WHERE zayavka = ?', z.n).map((x) => ({ koga: koga(x.koga), kade: `Заявка ${nomerNa(z.n)}`, koy: x.koy, kakvo: x.vid === 'belezhka' ? 'Написа бележка' : x.kakvo, ekip: !['Системата', 'Клиентът'].includes(x.koy) }))),
     };
   }

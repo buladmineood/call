@@ -102,7 +102,7 @@ export default {
     // ---- писмата в рамка и файловете към тях
     const fayl = !pishe && /^\/api\/prilozhenie\/(\d+)\/([^/]+)$/.exec(put);
     if (fayl) {
-      const r = await danni.prilozhenie(fayl[1], decodeURIComponent(fayl[2]));
+      const r = await danni.prilozhenie(az, fayl[1], decodeURIComponent(fayl[2]));
       if (r.greshka) return kato(r);
       const vid = r.vid.toLowerCase().split(';')[0], kartinka = KARTINKI.includes(vid);
       return new Response(r.telo, { headers: { 'Content-Type': kartinka ? vid : 'application/octet-stream', 'Content-Disposition': `${kartinka ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(r.ime ?? 'fayl').replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'" } });
@@ -110,14 +110,14 @@ export default {
     const n = q.get('n');
     switch (deystvie) {
       case 'GET pismo': {
-        const r = await danni.pismo(n, q.has('tsyaloto'));
+        const r = await danni.pismo(az, n, q.has('tsyaloto'));
         if (r.greshka) return new Response(`<!DOCTYPE html><meta charset="utf-8"><p style="font:16px sans-serif">${r.greshka}</p>`, { status: r.status, headers: zaglavki(url.origin, false) });
         return new Response(r.html, { headers: zaglavki(url.origin, q.has('kartinki'), env.VANSHEN) });
       }
-      case 'GET pregled': return new Response(await danni.pregled(az, n, q.has('chas')), { headers: zaglavki(url.origin, false, env.VANSHEN) });
-      case 'GET spisak': return kato(await danni.spisak(az, { pogled: q.get('pogled'), tarsi: q.get('q'), predi: q.get('predi'), sluzhitel: q.get('sluzhitel'), etiket: q.get('etiket') }));
+      case 'GET pregled': return new Response(await danni.pregled(az, n, q.has('chas'), q.get('ot')), { headers: zaglavki(url.origin, false, env.VANSHEN) });
+      case 'GET spisak': return kato(await danni.spisak(az, { pogled: q.get('pogled'), tarsi: q.get('q'), predi: q.get('predi'), sluzhitel: q.get('sluzhitel'), etiket: q.get('etiket'), kutiya: q.get('kutiya') }));
       case 'GET zayavka': return kato(await danni.zayavka(az, n));
-      case 'GET faylove': return kato(await danni.faylovete(n));
+      case 'GET faylove': return kato(await danni.faylovete(az, n));
       case 'GET novo': return kato(await danni.novata(az));
       case 'GET podpis': return kato(await danni.podpisat(az));
       case 'POST podpis': return kato(await danni.zapaziPodpis(az, t));
@@ -140,7 +140,7 @@ export default {
     }
     const zaUpravitel = {
       'GET nastroyki': () => danni.nastroyki(), 'POST nastroyki': () => danni.zapaziNastroyki(t), 'POST ekip': () => danni.dobavi(t), 'POST izvadi': () => danni.izvadi(az, t),
-      'POST etiketi': () => danni.zapaziEtiket(t), 'POST etiketi/iztriy': () => danni.iztriyEtiket(t.n), 'GET otchet': () => danni.otchet(q.get('period')),
+      'POST etiketi': () => danni.zapaziEtiket(t), 'POST etiketi/iztriy': () => danni.iztriyEtiket(t.n), 'GET otchet': () => danni.otchet(az, q.get('period'), q.get('kutiya')), 'POST kutii': () => danni.zapaziKutiya(az, t),
     };
     if (Object.hasOwn(zaUpravitel, deystvie)) return az.rolya === 'upravitel' ? kato(await zaUpravitel[deystvie]()) : otkaz(403, 'Това може само управител.');
     return otkaz(404, 'Няма такъв адрес.');

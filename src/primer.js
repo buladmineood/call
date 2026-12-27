@@ -9,23 +9,26 @@ const PISMA = [
   [0.4, 'Пълномощно от чужбина', 'maria.k@example.net', 'Мария Кръстева', '<p>Живея в Германия и искам майка ми да получи документи вместо мен. Как да направя пълномощното?</p>'],
 ];
 
+// Кутията е последна в реда; без нея писмото е в общата поща.
+PISMA.push([3, 'Искане за достъп до данните ми', 'nikola@example.com', 'Никола Стоев', '<p>Моля да ми изпратите какви лични данни пазите за мен.</p>', false, 'dpo'], [1, 'Преместване на час', 'ani@example.com', 'Ани Василева', '<p>Може ли часът ми да е следобед?</p>', false, 'booking']);
+
 export class PrimernaPoshta {
   constructor(env) {
     this.env = env; this.broyach = 0;
-    this.pisma = new Map(PISMA.map(([chasa, subject, m, ime, content, fayl], i) => {
+    this.pisma = new Map(PISMA.map(([chasa, subject, m, ime, content, fayl, chia], i) => {
       const id = `primer-${i + 1}`, koga = new Date(Date.now() - chasa * 3_600_000).toISOString(), contentType = content.startsWith('<') ? 'html' : 'text';
-      return [id, { id, papka: 'inbox', conversationId: `r-${i + 1}`, subject, from: adres(m, ime), sender: adres(m, ime), toRecipients: [adres(env.KUTIYA, 'БУЛАДМИН')], ccRecipients: [], replyTo: [], receivedDateTime: koga, sentDateTime: koga, body: { contentType, content }, uniqueBody: { contentType, content }, bodyPreview: content.replace(/<[^>]+>/g, ' ').trim(), hasAttachments: Boolean(fayl), isDraft: false, categories: [], faylove: fayl ? [{ id: 'f1', name: 'Договор.txt', contentType: 'text/plain', size: 24, isInline: false, danni: 'Примерен договор.' }] : [] }];
+      return [id, { id, kutiya: chia ? `${chia}@${env.KUTIYA.split('@')[1]}` : env.KUTIYA, papka: 'inbox', conversationId: `r-${i + 1}`, subject, from: adres(m, ime), sender: adres(m, ime), toRecipients: [adres(env.KUTIYA, 'БУЛАДМИН')], ccRecipients: [], replyTo: [], receivedDateTime: koga, sentDateTime: koga, body: { contentType, content }, uniqueBody: { contentType, content }, bodyPreview: content.replace(/<[^>]+>/g, ' ').trim(), hasAttachments: Boolean(fayl), isDraft: false, categories: [], faylove: fayl ? [{ id: 'f1', name: 'Договор.txt', contentType: 'text/plain', size: 24, isInline: false, danni: 'Примерен договор.' }] : [] }];
     }));
   }
   async zayavka(metod, pat, telo) {
     const u = new URL(pat, 'https://primer'), chasti = u.pathname.split('/').map(decodeURIComponent);
     const papka = /mailFolders\/(\w+)\/messages\/delta/.exec(u.pathname)?.[1];
-    if (papka) return { value: [...this.pisma.values()].filter((m) => m.papka === papka), '@odata.deltaLink': pat };
+    if (papka) return { value: [...this.pisma.values()].filter((m) => m.papka === papka && m.kutiya === chasti[2]), '@odata.deltaLink': pat };
     if (u.pathname.endsWith('/sendMail')) { console.log(`Писмо, което локално не се изпраща: ${telo.message.subject}: ${telo.message.body.content.replace(/<[^>]+>/g, ' ')}`); return null; }
     const id = chasti[4], m = this.pisma.get(id), deystvie = chasti[5];
-    if (metod === 'POST' && !id) return this.#nova({ ...telo, conversationId: `n-${++this.broyach}` });
+    if (metod === 'POST' && !id) return this.#nova({ ...telo, kutiya: chasti[2], conversationId: `n-${++this.broyach}` });
     if (!m) throw new GreshkaGraph(404, 'ErrorItemNotFound', 'примерна поща');
-    if (deystvie === 'createReply') return this.#nova({ conversationId: m.conversationId, body: { contentType: 'html', content: `<html><body><hr><p><b>От:</b> ${m.from.emailAddress.name}</p>${m.body.content}</body></html>` } });
+    if (deystvie === 'createReply') return this.#nova({ kutiya: m.kutiya, conversationId: m.conversationId, body: { contentType: 'html', content: `<html><body><hr><p><b>От:</b> ${m.from.emailAddress.name}</p>${m.body.content}</body></html>` } });
     if (deystvie === 'send') { const koga = new Date().toISOString(); Object.assign(m, { papka: 'sentitems', isDraft: false, sentDateTime: koga, receivedDateTime: koga, uniqueBody: m.body }); return null; }
     if (deystvie === 'attachments') {
       if (metod === 'POST') { m.faylove.push({ id: `f${m.faylove.length + 1}`, name: telo.name, contentType: telo.contentType, size: atob(telo.contentBytes).length, isInline: false, danni: Uint8Array.fromBase64(telo.contentBytes) }); m.hasAttachments = true; return {}; }
