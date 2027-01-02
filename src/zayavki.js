@@ -27,7 +27,8 @@ const nomerNa = (n) => `CALL-${n + 1000}`;
 const chovek = (x) => ({ imeyl: poshta(x?.emailAddress?.address), ime: edinRed(x?.emailAddress?.name, 120) });
 const hora = (x) => (x ?? []).map(chovek).filter((y) => y.imeyl);
 const OT_CHOVEK = "vhod = 0 AND COALESCE(koy, '') != 'Системата'"; // писмо от нас, което не е автоматично
-const MASHINA = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|newsletter|notifications?)\b/;
+// Имена пред @, на които не стои човек. Управителят допълва списъка от „Настройки“.
+const BEZ_OTGOVOR = ['noreply', 'no-reply', 'donotreply', 'do-not-reply', 'dont-reply', 'not-reply', 'mailer-daemon', 'mailer', 'postmaster', 'bounce', 'bounces', 'newsletter', 'newsletters', 'notification', 'notifications', 'notify', 'alert', 'alerts', 'automated', 'automailer', 'autoreply', 'auto-reply', 'auto-confirm', 'unsubscribe'];
 // Домейни, в които пощата е на различни хора: цял такъв домейн не може да е на един служител.
 const OBSHTI_DOMEYNI = ['gmail.com', 'googlemail.com', 'abv.bg', 'mail.bg', 'dir.bg', 'gbg.bg', 'yahoo.com', 'outlook.com', 'hotmail.com', 'live.com', 'icloud.com', 'me.com', 'proton.me', 'protonmail.com', 'aol.com', 'mail.ru', 'gmx.de', 'gmx.net', 'web.de'];
 const kato = (m) => ({ emailAddress: { address: m } });
@@ -782,7 +783,7 @@ export class Zayavki extends DurableObject {
   nastroyki() {
     const rv = this.#rabotnoVreme(), sega = Date.now(), otvaryame = vreme.otvaryane(sega, rv);
     return {
-      tekstove: this.#tekstove(), srokChasa: this.#srokMs() / CHAS,
+      tekstove: this.#tekstove(), bezOtgovor: this.#nastroyka('bezOtgovor') ?? BEZ_OTGOVOR, srokChasa: this.#srokMs() / CHAS,
       vreme: rv, rabotim: vreme.rabotimLi(sega, rv), otvaryame: otvaryame && vreme.sDumi(otvaryame),
       etiketi: this.#vsichki('SELECT * FROM etiketi').sort((a, b) => a.ime.localeCompare(b.ime, 'bg')), hora: this.#hora(),
       razpredelenie: this.#vsichki('SELECT adres, komu FROM razpredelenie ORDER BY adres'),
@@ -823,6 +824,12 @@ export class Zayavki extends DurableObject {
     if ('tekstove' in t) {
       x.tekstove = { raboten: tekst(t.tekstove?.raboten, 5000), pochiven: tekst(t.tekstove?.pochiven, 5000) };
       if (Object.values(x.tekstove).some((y) => !y.includes('{номер}'))) return otkaz(422, 'И в двата текста трябва да има {номер}, за да знае клиентът номера си.');
+    }
+    if ('bezOtgovor' in t) {
+      x.bezOtgovor = [...new Set(poshta(t.bezOtgovor).split(/[\s,;]+/).filter(Boolean))];
+      const losh = x.bezOtgovor.find((y) => (y.includes('@') ? !imeylLi(y.startsWith('@') ? `x${y}` : y) : !/^[a-z0-9][a-z0-9._+-]{1,62}[a-z0-9]$/.test(y)));
+      if (losh) return otkaz(422, `Проверете „${losh}“. Въведете цял адрес, @домейн или дума на латиница поне от 3 знака.`);
+      if (x.bezOtgovor.length > 1000) return otkaz(422, 'Списъкът е до 1000 реда.');
     }
     if ('srokChasa' in t) {
       x.srokChasa = Number(t.srokChasa);
@@ -894,9 +901,17 @@ export class Zayavki extends DurableObject {
     const sega = Date.now(), rv = this.#rabotnoVreme(), otvaryame = vreme.rabotimLi(sega, rv) ? null : vreme.otvaryane(sega, rv), t = this.#tekstove();
     await this.#izprati({ zayavka: n, koy: { ime: 'Системата' }, tema: pisma.temaS(nomerNa(n), z.tema, true), do_: [p.ot], kopie: [], tekst: 'Автоматично потвърждение с номера на заявката', novo: pisma.potvarzhdenie(nomerNa(n), otvaryame ? t.pochiven : t.raboten, vreme.sDumi(otvaryame ?? sega), this.#kutiyaNa(n).chas === 1), avtomatichno: 'potvarzhdenie' });
   }
+  /** В списъка стои цял адрес, „@домейн“ (с поддомейните) или дума, която е цяла част от името пред @: „no-reply“ хваща и no_reply, и bank.no-reply2. */
+  #bezOtgovorLi(ot) {
+    const [ime, domeyn] = ot.split('@'), isto = (x) => x.replace(/[._+-]+/g, '-'), chasti = `-${isto(ime)}-`;
+    return (this.#nastroyka('bezOtgovor') ?? BEZ_OTGOVOR).some((x) => {
+      if (x.startsWith('@')) return `.${domeyn}`.endsWith(`.${x.slice(1)}`);
+      return x.includes('@') ? x === ot : chasti.replace(/\d+-$/, '-').includes(`-${isto(x)}-`) || chasti.includes(`-${isto(x)}-`);
+    });
+  }
   /** Свой адрес, бюлетин или автоматично писмо. */
   async #mashinaLi({ id, ot }, kutiya) {
-    if (ot.endsWith(`@${this.env.KUTIYA.split('@')[1]}`) || MASHINA.test(ot)) return true;
+    if (ot.endsWith(`@${this.env.KUTIYA.split('@')[1]}`) || this.#bezOtgovorLi(ot)) return true;
     const { internetMessageHeaders = [] } = await this.graf.zayavka('GET', `${this.#pat(kutiya)}/messages/${encodeURIComponent(id)}?$select=internetMessageHeaders`);
     const zagl = Object.fromEntries(internetMessageHeaders.map((x) => [x.name.toLowerCase(), x.value.toLowerCase()]));
     return Boolean((zagl['auto-submitted'] && zagl['auto-submitted'] !== 'no') || zagl['list-id'] || zagl['list-unsubscribe'] || /bulk|list|junk/.test(zagl.precedence ?? '') || /all|autoreply|oof/.test(zagl['x-auto-response-suppress'] ?? ''));

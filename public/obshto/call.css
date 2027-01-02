@@ -136,7 +136,7 @@ body.admin { flex-direction: row; }
 .hod li.belezhka { background: #F8EDD3; padding: 8px 10px; border-radius: 6px; border: 0; margin: 4px 0; }
 .hod small { display: block; color: var(--ink-2); font-size: 13px; }
 #f-otgovor textarea, #f-novo textarea, #f-shablon textarea { min-height: 220px; }
-#f-potvarzhdenie textarea { min-height: 260px; }
+#f-potvarzhdenie textarea, #f-bez textarea { min-height: 260px; }
 .vnimanie { background: #F8EDD3; }
 .tri { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; align-items: start; }
 @media (max-width: 1080px) { .zayavka { grid-template-columns: minmax(0, 1fr); } }

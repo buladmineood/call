@@ -312,3 +312,16 @@ test('списък с адреси: заявката отива при служ�
   await u.api('razpredeli/mahni', { adres: a }); expect(await prati('shef@stroy.example.com')).toBe(PET);
   await u.api('izvadi', { imeyl: PET }); expect((await u.api('nastroyki')).x.razpredelenie).toEqual([]);
 });
+test('без автоматичен отговор: типичните адреси и допълнените от управителя', async () => {
+  const s = await kutiya(), u = await sluzhitel(), r = Math.random().toString(36).slice(2), D = `f${r}.example.com`; s.sled = Date.now() + 60_000;
+  const probvay = async (adresi) => { s.pisma.clear(); for (const a of adresi) s.vlez({ from: adres(a) }); await procheti(); await budilnik(); return [...s.pisma.values()].filter((m) => m.papka === 'sentitems').map((m) => m.toRecipients[0].emailAddress.address).sort(); };
+  await u.api('kutii', { adres: KUTIYA, avto: true });
+  expect(await probvay(['noreply', 'No-Reply', 'no_reply', 'no.reply', 'bank.no-reply', 'noreply2', 'noreply+x1', 'notifications', 'do-not-reply'].map((i) => `${i}@${D}`))).toEqual([]);
+  const hora = ['ivan', 'alertina', 'info', 'notifyanov'].map((i) => `${i}@${D}`); // истински хора с подобно име
+  expect(await probvay(hora)).toEqual([...hora].sort());
+  for (const x of ['ab', 'дума', 'x@', '@']) expect((await u.api('nastroyki', { bezOtgovor: x })).status, x).toBe(422);
+  expect((await u.api('nastroyki', { bezOtgovor: `no-reply\nShef@${D}, @gov.${D}` })).status).toBe(200);
+  expect((await u.api('nastroyki')).x.bezOtgovor).toEqual(['no-reply', `shef@${D}`, `@gov.${D}`]);
+  expect(await probvay([`shef@${D}`, `a@gov.${D}`, `b@x.gov.${D}`, `no-reply@${D}`, `c@negov.${D}`])).toEqual([`c@negov.${D}`]);
+  await sql("DELETE FROM nastroyki WHERE ime = 'bezOtgovor'");
+});
